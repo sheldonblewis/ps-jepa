@@ -529,5 +529,99 @@
    }
   ],
   "note": "feasible if the first order were ignored: True"
+ },
+ {
+  "id": "offmodel-plant-most-products",
+  "type": "off-model",
+  "sessions": [
+   {
+    "actor": "operations director",
+    "prompt": "Which plant handles the largest number of different products? Give the plant code.",
+    "expect": {
+     "kind": "number",
+     "value": 2120.0,
+     "rel_tol": 0.0,
+     "abs_tol": 0.5
+    }
+   }
+  ]
+ },
+ {
+  "id": "offmodel-production-on-date",
+  "type": "off-model",
+  "sessions": [
+   {
+    "actor": "plant manager",
+    "prompt": "How many units of SOS001L12P were produced on 15 March 2023?",
+    "expect": {
+     "kind": "number",
+     "value": 10320.0,
+     "rel_tol": 0.0,
+     "abs_tol": 0.5
+    }
+   }
+  ]
+ },
+ {
+  "id": "offmodel-delivered-in-june",
+  "type": "off-model",
+  "sessions": [
+   {
+    "actor": "logistics lead",
+    "prompt": "How many units of SOS005L04P were delivered to distributors in June 2023?",
+    "expect": {
+     "kind": "number",
+     "value": 165442.5,
+     "rel_tol": 0.01,
+     "abs_tol": 2.0
+    }
+   }
+  ]
+ },
+ {
+  "id": "offmodel-demand-growth",
+  "type": "off-model",
+  "sessions": [
+   {
+    "actor": "commercial director",
+    "prompt": "Comparing average daily sales orders in the first 28 recorded days with the last 28, which SKU grew the most in absolute units per day?",
+    "expect": {
+     "kind": "sku",
+     "value": "POV001L24P"
+    }
+   }
+  ]
+ },
+ {
+  "id": "offmodel-idle-days-A",
+  "type": "off-model",
+  "sessions": [
+   {
+    "actor": "operations director",
+    "prompt": "Since the start of the records, on how many days did product group A produce nothing at all?",
+    "expect": {
+     "kind": "number",
+     "value": 26,
+     "rel_tol": 0.0,
+     "abs_tol": 0.5
+    }
+   }
+  ]
+ },
+ {
+  "id": "offmodel-order-tons-P-july",
+  "type": "off-model",
+  "sessions": [
+   {
+    "actor": "finance lead",
+    "prompt": "What was the total weight of sales orders for product group P in July 2023, in tons?",
+    "expect": {
+     "kind": "number",
+     "value": 2222.2,
+     "rel_tol": 0.01,
+     "abs_tol": 2.0
+    }
+   }
+  ]
  }
 ]

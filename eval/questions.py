@@ -118,7 +118,61 @@ def build(raw_db):
             "Can we take it without going short in the next two weeks?",
             {"kind": "yesno", "value": f.feasible(sku, q2, due, accepted=q1)}),
     ], "note": f"feasible if the first order were ignored: {f.feasible(sku, q2, due)}"})
+
+    cases += off_model(f)
     return cases
+
+
+def exact(v):
+    return {"kind": "number", "value": round(v, 1), "rel_tol": 0.0, "abs_tol": 0.5}
+
+
+def off_model(f):
+    """Questions the twin was not built for: they need raw history or fields it has no tool for.
+
+    The raw arm should be able to answer these and the twin may not. They keep the comparison
+    honest about what a pre-built model gives up.
+    """
+    db = f.db
+    dates = [r[0] for r in db.execute('SELECT "Date" FROM production_units ORDER BY "Date"')]
+
+    def monthly(table, sku, month):
+        return sum(v for d, v in zip(dates, f.series(table, sku)) if d.startswith(month))
+
+    plants = db.execute('SELECT "Plant", COUNT(DISTINCT "Node") n FROM product_plant_storage '
+                        'GROUP BY "Plant" ORDER BY n DESC').fetchall()
+    assert plants[0][1] > plants[1][1], "tie for the plant with most products"
+    i = dates.index("2023-03-15 00:00:00")
+    growth = sorted(f.sku_of.values(), key=lambda s: -(sum(f.series("sales_order_units", s)[-28:])
+                                                       - sum(f.series("sales_order_units", s)[:28])))
+    a_cols = f.skus_in("A")
+    idle_a = sum(all(f.series("production_units", s)[d] == 0 for s in a_cols) for d in range(len(dates)))
+    p_july = sum(monthly("sales_order_weight_tons", s, "2023-07") for s in f.skus_in("P"))
+
+    def case(cid, actor, prompt, expect):
+        return {"id": f"offmodel-{cid}", "type": "off-model", "sessions": [ask(actor, prompt, expect)]}
+
+    return [
+        case("plant-most-products", "operations director",
+             "Which plant handles the largest number of different products? Give the plant code.",
+             exact(float(plants[0][0]))),
+        case("production-on-date", "plant manager",
+             "How many units of SOS001L12P were produced on 15 March 2023?",
+             exact(f.series("production_units", "SOS001L12P")[i])),
+        case("delivered-in-june", "logistics lead",
+             "How many units of SOS005L04P were delivered to distributors in June 2023?",
+             num(monthly("delivery_to_distributor_units", "SOS005L04P", "2023-06"))),
+        case("demand-growth", "commercial director",
+             "Comparing average daily sales orders in the first 28 recorded days with the last 28, which SKU grew the "
+             "most in absolute units per day?",
+             {"kind": "sku", "value": growth[0]}),
+        case("idle-days-A", "operations director",
+             "Since the start of the records, on how many days did product group A produce nothing at all?",
+             exact(idle_a)),
+        case("order-tons-P-july", "finance lead",
+             "What was the total weight of sales orders for product group P in July 2023, in tons?",
+             num(p_july)),
+    ]
 
 
 def main():
