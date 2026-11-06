@@ -23,6 +23,9 @@ ACCESS = {
             "team and persists between conversations. Logged decisions appear in its events.",
     "raw": "You have read-only SQL access to the company's source data tables as delivered, and a shared free-text "
            "decision log (read_log / write_log) used by the whole team that persists between conversations.",
+    "hybrid": "You have tools that query and update the company's live manufacturer model, which is shared by the whole "
+              "team and persists between conversations (logged decisions appear in its events), and read-only SQL "
+              "access to the company's source data tables as delivered.",
 }
 MAX_TURNS = 30
 
@@ -34,7 +37,9 @@ def system_prompt(arm):
 def world(run_dir, arm, case_id):
     d = run_dir / arm / case_id
     d.mkdir(parents=True, exist_ok=True)
-    src = ROOT / "build" / ("twin.db" if arm == "twin" else "raw.db")
+    if arm == "hybrid":
+        shutil.copy(ROOT / "build" / "raw.db", d / "raw.db")
+    src = ROOT / "build" / ("raw.db" if arm == "raw" else "twin.db")
     dst = d / src.name
     shutil.copy(src, dst)
     return dst
@@ -85,7 +90,7 @@ def parse_answer(text):
 
 def recorded(arm, db_path, expect):
     db = sqlite3.connect(db_path)
-    if arm == "twin":
+    if arm in ("twin", "hybrid"):
         for kind, payload in db.execute("SELECT kind, payload FROM event"):
             p = json.loads(payload)
             if kind != expect["event"]:

@@ -114,7 +114,21 @@ class RawTools:
         raise KeyError(f"unknown tool {name}")
 
 
-ARMS = {"twin": TwinTools, "raw": RawTools}
+class HybridTools:
+    """The twin's tools plus read-only SQL over the source tables. Decisions go to the twin."""
+    tools = TWIN_TOOLS + [t for t in RAW_TOOLS if t["name"] in ("list_tables", "describe_table", "run_sql")]
+
+    def __init__(self, path, actor):
+        self.twin = TwinTools(path, actor)
+        self.raw = RawTools(path.parent / "raw.db", actor)
+
+    def call(self, name, args):
+        if name in ("list_tables", "describe_table", "run_sql"):
+            return self.raw.call(name, args)
+        return self.twin.call(name, args)
+
+
+ARMS = {"twin": TwinTools, "raw": RawTools, "hybrid": HybridTools}
 
 
 def run_tool(arm, name, args):
