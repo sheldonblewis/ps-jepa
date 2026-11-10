@@ -1,0 +1,12 @@
+[project]
+name = "manufacturer-model"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["anthropic", "matplotlib"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]

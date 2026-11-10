@@ -1,10 +1,3 @@
-"""Scripted stand-in for the Messages API, for --dry-run.
-
-twin arm: answers come from the twin's own tool outputs, so a dry run checks the
-tools, persistence across sessions, and grading end to end.
-raw arm: plumbing only (tool dispatch, log writes, grading); answers are copied
-from the expectation because scripting SQL analysis would just re-implement the key.
-"""
 import json
 import re
 from itertools import count
@@ -22,8 +15,11 @@ def _call(name, **args):
 
 
 def _resp(content, stop):
-    return NS(content=content, stop_reason=stop,
-              usage=NS(input_tokens=0, output_tokens=0, cache_creation_input_tokens=0, cache_read_input_tokens=0))
+    return NS(
+        content=content,
+        stop_reason=stop,
+        usage=NS(input_tokens=0, output_tokens=0, cache_creation_input_tokens=0, cache_read_input_tokens=0),
+    )
 
 
 class FakeClient:
@@ -44,6 +40,9 @@ class FakeClient:
         sku = (re.findall(r"\b([A-Z]{2,}[A-Z0-9]*\d[A-Z0-9]*)\b", prompt) or [None])[0]
         grp = (re.findall(r"group ([A-Z])\b", prompt) or [None])[0]
         nums = [float(n) for n in re.findall(r"\b(\d+)\b", prompt)]
+
+        if case["type"] == "off-model":
+            return self._off_model(tools, messages, expect)
 
         last = messages[-1]["content"]
         if isinstance(last, list) and last and isinstance(last[0], dict) and last[0].get("type") == "tool_result":
@@ -73,7 +72,10 @@ class FakeClient:
             if arm == "raw":
                 return _resp([_call("write_log", text=prompt)], "tool_use")
             if expect["event"] == "downtime":
-                return _resp([_call("record_downtime", group=grp, from_day=1, to_day=6, capacity_fraction=0.0, note=prompt)], "tool_use")
+                return _resp(
+                    [_call("record_downtime", group=grp, from_day=1, to_day=6, capacity_fraction=0.0, note=prompt)],
+                    "tool_use",
+                )
             due = int(re.search(r"due in (\d+) days", prompt).group(1))
             qty = next(n for n in nums if n > 100)
             return _resp([_call("record_accepted_order", sku=sku, qty=qty, due_in_days=due, note=prompt)], "tool_use")
@@ -86,3 +88,11 @@ class FakeClient:
         if grp:
             return _resp([_call("get_group", group=grp)], "tool_use")
         return _resp([_call("get_product", sku=sku)], "tool_use")
+
+    @staticmethod
+    def _off_model(tools, messages, expect):
+        if not any(t["name"] == "run_sql" for t in tools):
+            return _resp([_text("The model has no tool for this.\nANSWER: unknown")], "end_turn")
+        if len(messages) == 1:
+            return _resp([_call("list_tables")], "tool_use")
+        return _resp([_text(f"ANSWER: {expect['value']}")], "end_turn")

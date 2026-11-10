@@ -1,8 +1,3 @@
-"""Run the eval: each case in a fresh world, each session a fresh conversation.
-
-    .venv/bin/python -m eval.run --dry-run          # scripted stand-in model, no API calls
-    .venv/bin/python -m eval.run --arms twin raw    # real run (needs Anthropic credentials)
-"""
 import argparse
 import json
 import re
@@ -19,13 +14,19 @@ from mm.tools import ARMS, run_tool
 ROOT = Path(__file__).resolve().parent.parent
 PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
 ACCESS = {
-    "twin": "You have tools that query and update the company's live manufacturer model, which is shared by the whole "
-            "team and persists between conversations. Logged decisions appear in its events.",
-    "raw": "You have read-only SQL access to the company's source data tables as delivered, and a shared free-text "
-           "decision log (read_log / write_log) used by the whole team that persists between conversations.",
-    "hybrid": "You have tools that query and update the company's live manufacturer model, which is shared by the whole "
-              "team and persists between conversations (logged decisions appear in its events), and read-only SQL "
-              "access to the company's source data tables as delivered.",
+    "twin": (
+        "You have tools that query and update the company's live manufacturer model, which is shared by the whole "
+        "team and persists between conversations. Logged decisions appear in its events."
+    ),
+    "raw": (
+        "You have read-only SQL access to the company's source data tables as delivered, and a shared free-text "
+        "decision log (read_log / write_log) used by the whole team that persists between conversations."
+    ),
+    "hybrid": (
+        "You have tools that query and update the company's live manufacturer model, which is shared by the "
+        "whole team and persists between conversations (logged decisions appear in its events), and read-only "
+        "SQL access to the company's source data tables as delivered."
+    ),
 }
 MAX_TURNS = 30
 
@@ -79,8 +80,13 @@ def run_session(client, model, effort, arm, db_path, session):
             tool_calls.append({"name": block.name, "input": block.input, "error": is_error})
             results.append({"type": "tool_result", "tool_use_id": block.id, "content": out, "is_error": is_error})
         messages.append({"role": "user", "content": results})
-    return {"text": text, "stop_reason": stop, "tool_calls": tool_calls, "usage": usage,
-            "seconds": round(time.time() - start, 1)}
+    return {
+        "text": text,
+        "stop_reason": stop,
+        "tool_calls": tool_calls,
+        "usage": usage,
+        "seconds": round(time.time() - start, 1),
+    }
 
 
 def parse_answer(text):
@@ -104,7 +110,11 @@ def recorded(arm, db_path, expect):
         flat = text.replace(",", "")
         if expect["event"] == "accept_order" and expect["sku"] in text and str(int(expect["qty"])) in flat:
             return True
-        if expect["event"] == "downtime" and re.search(rf"\b{expect['group']}\b", text) and re.search(r"down|maint", text, re.I):
+        if (
+            expect["event"] == "downtime"
+            and re.search(rf"\b{expect['group']}\b", text)
+            and re.search(r"down|maint", text, re.I)
+        ):
             return True
     return False
 
@@ -136,11 +146,27 @@ def run_case(client, model, effort, arm, run_dir, case):
         try:
             out = run_session(client, model, effort, arm, db_path, session)
         except Exception as e:
-            out = {"text": "", "stop_reason": f"error: {type(e).__name__}: {e}", "tool_calls": [],
-                   "usage": {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}, "seconds": 0}
+            out = {
+                "text": "",
+                "stop_reason": f"error: {type(e).__name__}: {e}",
+                "tool_calls": [],
+                "usage": {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0},
+                "seconds": 0,
+            }
         g = grade(arm, db_path, session["expect"], out["text"])
-        rows.append({"arm": arm, "case": case["id"], "type": case["type"], "session": i, "actor": session["actor"],
-                     "expect_kind": session["expect"]["kind"], "expected": session["expect"].get("value"), **g, **out})
+        rows.append(
+            {
+                "arm": arm,
+                "case": case["id"],
+                "type": case["type"],
+                "session": i,
+                "actor": session["actor"],
+                "expect_kind": session["expect"]["kind"],
+                "expected": session["expect"].get("value"),
+                **g,
+                **out,
+            }
+        )
     return rows
 
 
@@ -161,8 +187,11 @@ def summarize(rows, model):
             t[0] += r["correct"]
             t[1] += 1
         decisions = {r["case"]: r["answer"] for r in mine if r["type"] == "decision"}
-        pairs = [(r["answer"], decisions.get(r["case"].replace("consistency", "decision"))) for r in mine
-                 if r["type"] == "consistency"]
+        pairs = [
+            (r["answer"], decisions.get(r["case"].replace("consistency", "decision")))
+            for r in mine
+            if r["type"] == "consistency"
+        ]
         summary[arm] = {
             "accuracy": f"{sum(r['correct'] for r in answers)}/{len(answers)}",
             "by_type": {k: f"{c}/{n}" for k, (c, n) in sorted(by_type.items())},
@@ -181,7 +210,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--arms", nargs="+", default=["twin", "raw"], choices=list(ARMS))
     ap.add_argument("--model", default="claude-opus-5-5")
-    ap.add_argument("--effort", default="high")
+    ap.add_argument("--effort", default="medium")
     ap.add_argument("--cases", nargs="*", help="only these case ids")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--dry-run", action="store_true")
@@ -192,9 +221,11 @@ def main():
         cases = [c for c in cases if c["id"] in args.cases]
     if args.dry_run:
         from eval.fake_model import FakeClient
+
         client = FakeClient(cases)
     else:
         import anthropic
+
         client = anthropic.Anthropic()
 
     run_dir = ROOT / "runs" / (datetime.now().strftime("%Y%m%d-%H%M%S") + ("-dry" if args.dry_run else ""))

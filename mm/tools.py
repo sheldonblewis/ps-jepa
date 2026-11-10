@@ -1,11 +1,6 @@
-"""Tool surfaces for the two arms. Same underlying data, different access.
-
-twin: queries and updates the persistent manufacturer model
-raw:  read-only SQL over the source tables, plus a free-text shared log
-"""
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from mm.twin import Twin
 
@@ -23,19 +18,40 @@ NUM = {"type": "number"}
 INT = {"type": "integer"}
 
 TWIN_TOOLS = [
-    _tool("get_overview", "Model summary: current date, product groups and their SKUs, data issues, recent logged decisions.", {}),
-    _tool("get_product", "Current position of one SKU: factory/storage stock, open backlog (including accepted extra orders), "
-          "available units, 28-day demand and production rates, days of cover.", {"sku": STR}),
-    _tool("get_group", "A product group's inferred capacity, load, spare capacity, scheduled downtime, and its SKUs ranked "
-          "by days of cover (lowest first).", {"group": STR}),
-    _tool("project", "Project one SKU forward day by day under the company's rules, optionally with an extra order. "
-          "Use extra_units=0 for a plain projection. Returns feasibility and the first shortfall day.",
-          {"sku": STR, "extra_units": NUM, "due_in_days": INT, "horizon_days": INT}),
-    _tool("record_accepted_order", "Log an extra order the team has accepted. It is added to the SKU's backlog for everyone.",
-          {"sku": STR, "qty": NUM, "due_in_days": INT, "note": STR}),
-    _tool("record_downtime", "Log planned downtime for a product group. capacity_fraction is the share of normal output "
-          "available on those days (0 = fully down).",
-          {"group": STR, "from_day": INT, "to_day": INT, "capacity_fraction": NUM, "note": STR}),
+    _tool(
+        "get_overview",
+        "Model summary: current date, product groups and their SKUs, data issues, recent logged decisions.",
+        {},
+    ),
+    _tool(
+        "get_product",
+        "Current position of one SKU: factory/storage stock, open backlog (including accepted extra orders), "
+        "available units, 28-day demand and production rates, days of cover.",
+        {"sku": STR},
+    ),
+    _tool(
+        "get_group",
+        "A product group's inferred capacity, load, spare capacity, scheduled downtime, and its SKUs ranked "
+        "by days of cover (lowest first).",
+        {"group": STR},
+    ),
+    _tool(
+        "project",
+        "Project one SKU forward day by day under the company's rules, optionally with an extra order. "
+        "Use extra_units=0 for a plain projection. Returns feasibility and the first shortfall day.",
+        {"sku": STR, "extra_units": NUM, "due_in_days": INT, "horizon_days": INT},
+    ),
+    _tool(
+        "record_accepted_order",
+        "Log an extra order the team has accepted. It is added to the SKU's backlog for everyone.",
+        {"sku": STR, "qty": NUM, "due_in_days": INT, "note": STR},
+    ),
+    _tool(
+        "record_downtime",
+        "Log planned downtime for a product group. capacity_fraction is the share of normal output "
+        "available on those days (0 = fully down).",
+        {"group": STR, "from_day": INT, "to_day": INT, "capacity_fraction": NUM, "note": STR},
+    ),
     _tool("record_note", "Log free-text context for the team.", {"text": STR}),
     _tool("list_events", "Decisions logged in the model, oldest first.", {"limit": INT}),
 ]
@@ -43,8 +59,12 @@ TWIN_TOOLS = [
 RAW_TOOLS = [
     _tool("list_tables", "List tables in the company database with row counts.", {}),
     _tool("describe_table", "Columns and the first 3 rows of a table.", {"table": STR}),
-    _tool("run_sql", "Run a read-only SQLite query. Values are stored as text; CAST to REAL for math. Column names with "
-          "special characters must be double-quoted. Returns at most 300 rows.", {"query": STR}),
+    _tool(
+        "run_sql",
+        "Run a read-only SQLite query. Values are stored as text; CAST to REAL for math. Column names with "
+        "special characters must be double-quoted. Returns at most 300 rows.",
+        {"query": STR},
+    ),
     _tool("read_log", "Read the team's shared decision log (free text), oldest first.", {"limit": INT}),
     _tool("write_log", "Append an entry to the team's shared decision log.", {"text": STR}),
 ]
@@ -66,9 +86,13 @@ class TwinTools:
         if name == "get_group":
             return t.group(args["group"])
         if name == "project":
-            return t.project(args["sku"], max(1, args["horizon_days"]), args["extra_units"], args["due_in_days"] or None)
+            return t.project(
+                args["sku"], max(1, args["horizon_days"]), args["extra_units"], args["due_in_days"] or None
+            )
         if name == "record_accepted_order":
-            return t.record("accept_order", {k: args[k] for k in ("sku", "qty", "due_in_days")}, self.actor, args["note"])
+            return t.record(
+                "accept_order", {k: args[k] for k in ("sku", "qty", "due_in_days")}, self.actor, args["note"]
+            )
         if name == "record_downtime":
             payload = {k: args[k] for k in ("group", "from_day", "to_day", "capacity_fraction")}
             return t.record("downtime", payload, self.actor, args["note"])
@@ -89,7 +113,12 @@ class RawTools:
 
     def call(self, name, args):
         if name == "list_tables":
-            names = [r[0] for r in self.ro.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+            names = [
+                r[0]
+                for r in self.ro.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                )
+            ]
             return {n: self.ro.execute(f'SELECT COUNT(*) FROM "{n}"').fetchone()[0] for n in names}
         if name == "describe_table":
             cur = self.ro.execute(f'SELECT * FROM "{args["table"]}" LIMIT 3')
@@ -103,27 +132,29 @@ class RawTools:
             return out
         if name == "read_log":
             rows = self.ro.execute("SELECT recorded_at, author, text FROM notes ORDER BY id").fetchall()
-            return rows[-args["limit"]:] if args["limit"] else rows
+            return rows[-args["limit"] :] if args["limit"] else rows
         if name == "write_log":
             self.rw.execute(
                 "INSERT INTO notes (recorded_at, author, text) VALUES (?,?,?)",
-                (datetime.now(timezone.utc).isoformat(timespec="seconds"), self.actor, args["text"]),
+                (datetime.now(UTC).isoformat(timespec="seconds"), self.actor, args["text"]),
             )
             self.rw.commit()
             return {"ok": True}
         raise KeyError(f"unknown tool {name}")
 
 
+SQL_TOOLS = ("list_tables", "describe_table", "run_sql")
+
+
 class HybridTools:
-    """The twin's tools plus read-only SQL over the source tables. Decisions go to the twin."""
-    tools = TWIN_TOOLS + [t for t in RAW_TOOLS if t["name"] in ("list_tables", "describe_table", "run_sql")]
+    tools = TWIN_TOOLS + [t for t in RAW_TOOLS if t["name"] in SQL_TOOLS]
 
     def __init__(self, path, actor):
         self.twin = TwinTools(path, actor)
         self.raw = RawTools(path.parent / "raw.db", actor)
 
     def call(self, name, args):
-        if name in ("list_tables", "describe_table", "run_sql"):
+        if name in SQL_TOOLS:
             return self.raw.call(name, args)
         return self.twin.call(name, args)
 
@@ -134,5 +165,5 @@ ARMS = {"twin": TwinTools, "raw": RawTools, "hybrid": HybridTools}
 def run_tool(arm, name, args):
     try:
         return json.dumps(arm.call(name, args), default=str)[:60000], False
-    except Exception as e:  # tool errors go back to the model, as they would in production
+    except Exception as e:
         return f"Error: {type(e).__name__}: {e}", True

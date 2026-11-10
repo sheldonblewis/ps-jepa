@@ -1,12 +1,4 @@
-"""Build both worlds from the same source data.
-
-twin.db  - the manufacturer model (structured, persistent state + event log)
-raw.db   - the same source tables loaded as delivered, plus a shared notes log;
-           this is what an LLM gets today without a model of the company
-"""
-import csv
 import sqlite3
-import sys
 from pathlib import Path
 
 from mm import ingest_supplygraph, twin
@@ -26,15 +18,13 @@ RAW_TABLES = {
 }
 
 
-def build_raw(path):
+def build_raw(path, raw=ingest_supplygraph.RAW):
     db = sqlite3.connect(path)
     for table, name in RAW_TABLES.items():
-        with open(ingest_supplygraph.RAW / name, newline="") as f:
-            rows = list(csv.reader(f))
-        cols = ", ".join(f'"{c}"' for c in rows[0])
-        db.execute(f'CREATE TABLE "{table}" ({cols})')
-        marks = ", ".join("?" for _ in rows[0])
-        db.executemany(f'INSERT INTO "{table}" VALUES ({marks})', rows[1:])
+        header, *rows = ingest_supplygraph.read_csv(Path(raw) / name)
+        columns = ", ".join(f'"{c}"' for c in header)
+        db.execute(f'CREATE TABLE "{table}" ({columns})')
+        db.executemany(f'INSERT INTO "{table}" VALUES ({", ".join("?" * len(header))})', rows)
     db.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, recorded_at TEXT, author TEXT, text TEXT)")
     db.commit()
     return db
@@ -44,15 +34,15 @@ def main():
     BUILD.mkdir(exist_ok=True)
     for name in ("twin.db", "raw.db"):
         (BUILD / name).unlink(missing_ok=True)
-    canonical = ingest_supplygraph.load()
-    twin.build(canonical, BUILD / "twin.db").close()
+    twin.build(ingest_supplygraph.load(), BUILD / "twin.db").close()
     build_raw(BUILD / "raw.db").close()
-    t = twin.Twin(BUILD / "twin.db")
-    print(f"built {BUILD/'twin.db'}: {len(t.skus())} SKUs, as of {t.meta('as_of')}")
-    print(f"built {BUILD/'raw.db'}: {len(RAW_TABLES)} source tables + notes")
-    for issue in t.overview()["data_issues"]:
+
+    model = twin.Twin(BUILD / "twin.db")
+    print(f"built {BUILD / 'twin.db'}: {len(model.skus())} SKUs, as of {model.meta('as_of')}")
+    print(f"built {BUILD / 'raw.db'}: {len(RAW_TABLES)} source tables + notes")
+    for issue in model.overview()["data_issues"]:
         print("data issue:", issue)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

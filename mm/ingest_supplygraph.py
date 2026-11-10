@@ -1,104 +1,109 @@
-"""Adapter: SupplyGraph raw CSVs -> canonical records the twin is built from.
-
-Only this file knows SupplyGraph's layout. A different company's data needs a
-different adapter that emits the same canonical shape (see `Canonical`).
-"""
 import csv
 from dataclasses import dataclass, field
 from pathlib import Path
 
 RAW = Path(__file__).resolve().parent.parent / "data" / "raw" / "supplygraph"
 
-FLOW_FILES = {
-    "production": "Production.csv",
-    "factory_issue": "Factory_Issue.csv",
-    "delivery": "Delivery_To_distributor.csv",
-    "sales_order": "Sales_Order.csv",
+FLOWS = {
+    "production": "Unit__Production.csv",
+    "factory_issue": "Unit__Factory_Issue.csv",
+    "delivery": "Unit__Delivery_To_distributor.csv",
+    "sales_order": "Unit__Sales_Order.csv",
 }
-WEIGHT_FILES = {"production": "Weight__Production.csv"}
+GROUPS = "Nodes__Node_Types_(Product_Group_and_Subgroup).csv"
+LOCATIONS = "Nodes__Nodes_Type_(Plant_&_Storage).csv"
+WEIGHTS = "Weight__Production.csv"
+DUPLICATE_SUFFIX = ".1"
 
 
 @dataclass
 class Canonical:
-    skus: list = field(default_factory=list)          # {id, source_column, group, subgroup, ton_per_unit}
-    locations: list = field(default_factory=list)     # {sku, plant, storage}
-    flows: list = field(default_factory=list)         # {sku, date, production, factory_issue, delivery, sales_order}
-    data_issues: list = field(default_factory=list)   # human-readable notes about the source data
+    skus: list = field(default_factory=list)
+    locations: list = field(default_factory=list)
+    flows: list = field(default_factory=list)
+    data_issues: list = field(default_factory=list)
 
 
-def _rows(name):
-    with open(RAW / name, newline="") as f:
+def read_csv(path):
+    with open(path, newline="") as f:
         return list(csv.reader(f))
 
 
-def _num(x):
-    return float(x) if x not in ("", None) else 0.0
+def number(cell):
+    return float(cell) if cell else 0.0
 
 
-def load(raw_dir=None):
-    global RAW
-    if raw_dir:
-        RAW = Path(raw_dir)
+def base_column(column):
+    return column.removesuffix(DUPLICATE_SUFFIX)
+
+
+def median(values):
+    return sorted(values)[len(values) // 2]
+
+
+def load(raw=RAW):
+    raw = Path(raw)
     out = Canonical()
 
-    header = _rows("Unit__Production.csv")[0][1:]
-    groups = {}
-    for node, group, subgroup in _rows("Nodes__Node_Types_(Product_Group_and_Subgroup).csv")[1:]:
-        groups.setdefault(node, (group, subgroup))
+    production = read_csv(raw / FLOWS["production"])
+    columns = production[0][1:]
 
-    # SupplyGraph lists POP001L12P twice; pandas-style export suffixed the second column ".1".
-    sku_ids = {}
-    for col in header:
-        if col.endswith(".1"):
-            base = col[:-2]
-            sku_ids[col] = f"{base}-B"
+    group_of = {}
+    for node, group, subgroup in read_csv(raw / GROUPS)[1:]:
+        group_of.setdefault(node, (group, subgroup))
+
+    sku_of = {}
+    for column in columns:
+        if column.endswith(DUPLICATE_SUFFIX):
+            base = base_column(column)
+            sku_of[column] = f"{base}-B"
             out.data_issues.append(
-                f"source lists SKU {base} twice with different flow data; second column '{col}' modelled as separate SKU {base}-B"
+                f"source lists SKU {base} twice with different flow data; "
+                f"second column '{column}' modelled as separate SKU {base}-B"
             )
         else:
-            sku_ids[col] = col
+            sku_of[column] = column
 
-    weight_hdr, *weight_rows = _rows("Weight__Production.csv")
-    unit_rows = _rows("Unit__Production.csv")[1:]
-    for j, col in enumerate(header, start=1):
+    weights = read_csv(raw / WEIGHTS)[1:]
+    for j, column in enumerate(columns, start=1):
         ratios = [
-            _num(w[j]) / _num(u[j])
-            for w, u in zip(weight_rows, unit_rows)
-            if _num(u[j]) > 0 and _num(w[j]) > 0
+            number(w[j]) / number(u[j])
+            for w, u in zip(weights, production[1:], strict=True)
+            if number(u[j]) > 0 and number(w[j]) > 0
         ]
-        base = col[:-2] if col.endswith(".1") else col
-        group, subgroup = groups.get(base, ("?", "?"))
-        out.skus.append({
-            "id": sku_ids[col],
-            "source_column": col,
-            "group": group,
-            "subgroup": subgroup,
-            "ton_per_unit": round(sorted(ratios)[len(ratios) // 2], 6) if ratios else None,
-        })
+        group, subgroup = group_of.get(base_column(column), ("?", "?"))
+        out.skus.append(
+            {
+                "id": sku_of[column],
+                "source_column": column,
+                "group": group,
+                "subgroup": subgroup,
+                "ton_per_unit": round(median(ratios), 6) if ratios else None,
+            }
+        )
         if not ratios:
-            out.data_issues.append(f"SKU {sku_ids[col]} never produced in the period; unit weight unknown")
+            out.data_issues.append(f"SKU {sku_of[column]} never produced in the period; unit weight unknown")
 
     seen = set()
-    for node, plant, storage in _rows("Nodes__Nodes_Type_(Plant_&_Storage).csv")[1:]:
-        key = (node, plant, storage)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.locations.append({"sku": node, "plant": plant, "storage": storage.replace(".0", "")})
+    for node, plant, storage in read_csv(raw / LOCATIONS)[1:]:
+        if (node, plant, storage) not in seen:
+            seen.add((node, plant, storage))
+            out.locations.append({"sku": node, "plant": plant, "storage": storage.replace(".0", "")})
 
     tables = {}
-    for flow, suffix in FLOW_FILES.items():
-        rows = _rows(f"Unit__{suffix}")
-        assert rows[0][1:] == header, f"column mismatch in {suffix}"
-        tables[flow] = rows[1:]
+    for flow, name in FLOWS.items():
+        header, *rows = read_csv(raw / name)
+        if header[1:] != columns:
+            raise ValueError(f"column mismatch in {name}")
+        tables[flow] = rows
 
-    days = len(tables["production"])
-    for t in range(days):
-        date = tables["production"][t][0][:10]
-        for j, col in enumerate(header, start=1):
-            rec = {"sku": sku_ids[col], "date": date}
-            for flow in FLOW_FILES:
-                assert tables[flow][t][0][:10] == date
-                rec[flow] = _num(tables[flow][t][j])
-            out.flows.append(rec)
+    for t, row in enumerate(tables["production"]):
+        date = row[0][:10]
+        for flow in FLOWS:
+            if tables[flow][t][0][:10] != date:
+                raise ValueError(f"date mismatch in {FLOWS[flow]} on row {t}")
+        for j, column in enumerate(columns, start=1):
+            record = {"sku": sku_of[column], "date": date}
+            record.update({flow: number(tables[flow][t][j]) for flow in FLOWS})
+            out.flows.append(record)
     return out
