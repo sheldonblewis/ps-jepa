@@ -3,3 +3,4 @@ build/
 runs/
 __pycache__/
 .env
+README.local.md
