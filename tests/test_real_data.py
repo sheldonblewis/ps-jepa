@@ -11,7 +11,7 @@ def test_ingest_keeps_both_copies_of_a_duplicated_column():
     assert len(ids) == len(set(ids))
     duplicated = [i for i in ids if i.endswith("-B")]
     assert duplicated and all(i.removesuffix("-B") in ids for i in duplicated)
-    assert len(data.flows) == len(ids) * len({f["date"] for f in data.flows})
+    assert len(data.flows) == len(ids) * len({f.date for f in data.flows})
 
 
 def test_twin_agrees_with_the_answer_key(real):

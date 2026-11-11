@@ -89,3 +89,33 @@ def test_unknown_names_raise(toy):
         toy.group("nope")
     with pytest.raises(ValueError):
         toy.record("refund", {}, actor="x")
+
+
+def test_simulation_matches_the_projection_when_every_day_is_the_same(toy):
+    limit = toy.project("X", 14, extra_qty=1, due_in_days=7)["max_feasible_extra_units"]
+    for qty, expected in ((limit - 1, 0.0), (limit + 1, 1.0)):
+        sim = toy.simulate("X", 14, extra_qty=qty, due_in_days=7, paths=200)
+        assert sim["shortfall_probability"] == expected
+        assert sim["max_extra_units_at_service_level"] == limit
+
+
+def test_simulation_is_reproducible_and_spreads_when_days_differ(toy):
+    first = toy.simulate("Y", 14, paths=500, seed=3)
+    assert first == toy.simulate("Y", 14, paths=500, seed=3)
+    assert first != toy.simulate("Y", 14, paths=500, seed=4)
+    low, mid, high = (first["daily_available_units"][p][-1] for p in ("p5", "p50", "p95"))
+    assert low < mid < high
+
+
+def test_shortfall_probability_rises_with_the_order(toy):
+    risks = [
+        toy.simulate("Y", 14, extra_qty=q, due_in_days=7, paths=500)["shortfall_probability"]
+        for q in (50, 150, 250, 400)
+    ]
+    assert risks == sorted(risks) and risks[0] < risks[-1]
+
+
+def test_a_stricter_service_level_allows_a_smaller_order(toy):
+    loose = toy.simulate("Y", 14, extra_qty=1, due_in_days=7, service_level=0.5)
+    strict = toy.simulate("Y", 14, extra_qty=1, due_in_days=7, service_level=0.99)
+    assert strict["max_extra_units_at_service_level"] < loose["max_extra_units_at_service_level"]

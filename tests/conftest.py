@@ -1,18 +1,11 @@
 import pytest
 
-from mm import build, ingest_supplygraph, twin
-from mm.ingest_supplygraph import Canonical
+from mm import build, ingest_supplygraph, store, twin
+from mm.ingest_supplygraph import Canonical, Flow
 
 
-def flow(sku, day, production=0.0, factory_issue=0.0, delivery=0.0, sales_order=0.0):
-    return {
-        "sku": sku,
-        "date": f"2024-01-{day:02d}",
-        "production": production,
-        "factory_issue": factory_issue,
-        "delivery": delivery,
-        "sales_order": sales_order,
-    }
+def day(n):
+    return f"2024-01-{n:02d}"
 
 
 @pytest.fixture
@@ -27,12 +20,12 @@ def toy(tmp_path):
         {"id": "Y", "source_column": "Y", "group": "G", "subgroup": "G1", "ton_per_unit": 0.1},
     ]
     flows = []
-    for day in range(1, 31):
-        flows.append(flow("X", day, production=100, factory_issue=100, delivery=90, sales_order=90))
-        made = 20 if day <= 20 else 0
-        flows.append(flow("Y", day, production=made, factory_issue=made, delivery=10, sales_order=10))
+    for n in range(1, 31):
+        flows.append(Flow("X", day(n), production=100, factory_issue=100, delivery=90, sales_order=90))
+        made = 20 if n <= 20 else 0
+        flows.append(Flow("Y", day(n), production=made, factory_issue=made, delivery=10, sales_order=10))
     path = tmp_path / "twin.db"
-    twin.build(Canonical(skus=skus, flows=flows), path).close()
+    store.build(Canonical(skus=skus, flows=flows), path).close()
     return twin.Twin(path)
 
 
@@ -40,6 +33,6 @@ def toy(tmp_path):
 def real(tmp_path_factory):
     """The twin and the raw database built from the SupplyGraph files in the repo."""
     root = tmp_path_factory.mktemp("build")
-    twin.build(ingest_supplygraph.load(), root / "twin.db").close()
+    store.build(ingest_supplygraph.load(), root / "twin.db").close()
     build.build_raw(root / "raw.db").close()
     return root

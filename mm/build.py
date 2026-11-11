@@ -1,7 +1,9 @@
+"""Build the twin and the raw-table database the eval arms read from."""
+
 import sqlite3
 from pathlib import Path
 
-from mm import ingest_supplygraph, twin
+from mm import ingest_supplygraph, store, twin
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
@@ -18,7 +20,8 @@ RAW_TABLES = {
 }
 
 
-def build_raw(path, raw=ingest_supplygraph.RAW):
+def build_raw(path: Path, raw: Path | str = ingest_supplygraph.RAW) -> sqlite3.Connection:
+    """Load the source CSVs as delivered, untyped, plus the free-text log the raw arm writes to."""
     db = sqlite3.connect(path)
     for table, name in RAW_TABLES.items():
         header, *rows = ingest_supplygraph.read_csv(Path(raw) / name)
@@ -30,11 +33,11 @@ def build_raw(path, raw=ingest_supplygraph.RAW):
     return db
 
 
-def main():
+def main() -> None:
     BUILD.mkdir(exist_ok=True)
     for name in ("twin.db", "raw.db"):
         (BUILD / name).unlink(missing_ok=True)
-    twin.build(ingest_supplygraph.load(), BUILD / "twin.db").close()
+    store.build(ingest_supplygraph.load(), BUILD / "twin.db").close()
     build_raw(BUILD / "raw.db").close()
 
     model = twin.Twin(BUILD / "twin.db")

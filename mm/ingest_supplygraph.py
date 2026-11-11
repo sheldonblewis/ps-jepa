@@ -1,6 +1,10 @@
+"""SupplyGraph CSVs to canonical records. The only dataset-specific code in the project."""
+
 import csv
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, NamedTuple
 
 RAW = Path(__file__).resolve().parent.parent / "data" / "raw" / "supplygraph"
 
@@ -14,36 +18,49 @@ GROUPS = "Nodes__Node_Types_(Product_Group_and_Subgroup).csv"
 LOCATIONS = "Nodes__Nodes_Type_(Plant_&_Storage).csv"
 WEIGHTS = "Weight__Production.csv"
 DUPLICATE_SUFFIX = ".1"
+SOURCE = "SupplyGraph (Wasi et al. 2024), FMCG manufacturer, Bangladesh"
+
+
+class Flow(NamedTuple):
+    sku: str
+    date: str
+    production: float = 0.0
+    factory_issue: float = 0.0
+    delivery: float = 0.0
+    sales_order: float = 0.0
 
 
 @dataclass
 class Canonical:
-    skus: list = field(default_factory=list)
-    locations: list = field(default_factory=list)
-    flows: list = field(default_factory=list)
-    data_issues: list = field(default_factory=list)
+    """Dataset-independent records the twin is built from. `flows` may be a generator."""
+
+    skus: list[dict[str, Any]] = field(default_factory=list)
+    locations: list[dict[str, Any]] = field(default_factory=list)
+    flows: Iterable[Flow] = field(default_factory=list)
+    data_issues: list[str] = field(default_factory=list)
+    source: str = ""
 
 
-def read_csv(path):
+def read_csv(path: Path) -> list[list[str]]:
     with open(path, newline="") as f:
         return list(csv.reader(f))
 
 
-def number(cell):
+def number(cell: str) -> float:
     return float(cell) if cell else 0.0
 
 
-def base_column(column):
+def base_column(column: str) -> str:
     return column.removesuffix(DUPLICATE_SUFFIX)
 
 
-def median(values):
+def median(values: list[float]) -> float:
     return sorted(values)[len(values) // 2]
 
 
-def load(raw=RAW):
+def load(raw: Path | str = RAW) -> Canonical:
     raw = Path(raw)
-    out = Canonical()
+    out = Canonical(source=SOURCE)
 
     production = read_csv(raw / FLOWS["production"])
     columns = production[0][1:]
@@ -103,7 +120,5 @@ def load(raw=RAW):
             if tables[flow][t][0][:10] != date:
                 raise ValueError(f"date mismatch in {FLOWS[flow]} on row {t}")
         for j, column in enumerate(columns, start=1):
-            record = {"sku": sku_of[column], "date": date}
-            record.update({flow: number(tables[flow][t][j]) for flow in FLOWS})
-            out.flows.append(record)
+            out.flows.append(Flow(sku_of[column], date, *(number(tables[flow][t][j]) for flow in FLOWS)))
     return out
