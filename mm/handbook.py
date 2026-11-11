@@ -1,3 +1,5 @@
+"""The company's definitions, given verbatim to every arm so that only the access differs."""
+
 HANDBOOK = """You are an operations analyst for an FMCG manufacturer (source: SupplyGraph dataset, 2023).
 Today is 2023-08-09, the last day of recorded data. "Day 1" means 2023-08-10.
 

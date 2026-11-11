@@ -1,3 +1,9 @@
+"""Ground truth computed from the raw tables.
+
+Deliberately shares no code with `mm`: it is a second implementation of the handbook's
+definitions, so a bug in the twin shows up as a disagreement instead of being graded as correct.
+"""
+
 import math
 import sqlite3
 

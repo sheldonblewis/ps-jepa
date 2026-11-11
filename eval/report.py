@@ -1,28 +1,43 @@
-import collections
+"""Tables and the cost figure for an archived run.
+
+python -m eval.report results/2026-11-06-opus-medium
+"""
+
 import json
 import sys
+from collections import Counter, defaultdict
 from pathlib import Path
+from statistics import mean
+from typing import Any
 
 from eval.run import cost
+from mm.tools import SQL_TOOLS
 
 ARMS = ["twin", "raw", "hybrid"]
 TYPES = ["lookup", "ranking", "capacity", "decision", "consistency", "persistence", "off-model"]
+COLORS = {"twin": "#1f3a5f", "raw": "#c9a46c", "hybrid": "#8fb39a"}
+BAR_WIDTH = 0.27
+
+Row = dict[str, Any]
 
 
-def load(d):
-    rows = []
-    for p in sorted(d.glob("*.jsonl")):
-        rows += [json.loads(line) for line in p.open()]
-    return rows
+def load(run_dir: Path) -> list[Row]:
+    return [json.loads(line) for path in sorted(run_dir.glob("*.jsonl")) for line in path.open()]
 
 
-def main(d):
-    d = Path(d)
-    model = json.loads(next(d.glob("*summary.json")).read_text())["model"]
-    rows = load(d)
-    cell = collections.defaultdict(list)
+def graded(rows: list[Row]) -> list[Row]:
+    """Sessions that end in an answer, as opposed to ones that only record a decision."""
+    return [r for r in rows if r["expect_kind"] != "recorded"]
+
+
+def score(rows: list[Row]) -> str:
+    return f"{sum(r['correct'] for r in rows)}/{len(rows)}"
+
+
+def tables(rows: list[Row], model: str) -> list[str]:
+    by_cell = defaultdict(list)
     for r in rows:
-        cell[(r["type"], r["arm"])].append(r)
+        by_cell[r["type"], r["arm"]].append(r)
 
     lines = [
         f"model: {model}",
@@ -30,51 +45,41 @@ def main(d):
         "| question type | arm | correct | tool calls / session | $ / session | seconds / session |",
         "|---|---|---|---|---|---|",
     ]
-    for t in TYPES:
-        for a in ARMS:
-            rs = cell.get((t, a))
-            if not rs:
-                continue
-            graded = [r for r in rs if r["expect_kind"] != "recorded"]
-            ok = sum(r["correct"] for r in graded)
-            lines.append(
-                f"| {t} | {a} | {ok}/{len(graded)} | {sum(len(r['tool_calls']) for r in rs) / len(rs):.1f} | "
-                f"{sum(cost(model, r['usage']) for r in rs) / len(rs):.3f} | "
-                f"{sum(r['seconds'] for r in rs) / len(rs):.0f} |"
-            )
+    for kind in TYPES:
+        for arm in ARMS:
+            if cell := by_cell.get((kind, arm)):
+                lines.append(
+                    f"| {kind} | {arm} | {score(graded(cell))} | {mean(len(r['tool_calls']) for r in cell):.1f} | "
+                    f"{mean(cost(model, r['usage']) for r in cell):.3f} | {mean(r['seconds'] for r in cell):.0f} |"
+                )
+
     lines += [
         "",
         "| arm | sessions | correct (graded answers) | recorded | total $ | $ / session | seconds / session |",
         "|---|---|---|---|---|---|---|",
     ]
-    for a in ARMS:
-        rs = [r for r in rows if r["arm"] == a]
-        if not rs:
-            continue
-        graded = [r for r in rs if r["expect_kind"] != "recorded"]
-        rec = [r for r in rs if r["expect_kind"] == "recorded"]
-        usd = sum(cost(model, r["usage"]) for r in rs)
-        lines.append(
-            f"| {a} | {len(rs)} | {sum(r['correct'] for r in graded)}/{len(graded)} | "
-            f"{sum(r['correct'] for r in rec)}/{len(rec)} | {usd:.2f} | {usd / len(rs):.3f} | "
-            f"{sum(r['seconds'] for r in rs) / len(rs):.0f} |"
-        )
-    mix = collections.Counter(
-        c["name"] for r in rows if r["arm"] == "hybrid" and r["type"] == "decision" for c in r["tool_calls"]
+    for arm in ARMS:
+        if mine := [r for r in rows if r["arm"] == arm]:
+            recorded = [r for r in mine if r["expect_kind"] == "recorded"]
+            dollars = sum(cost(model, r["usage"]) for r in mine)
+            lines.append(
+                f"| {arm} | {len(mine)} | {score(graded(mine))} | {score(recorded)} | {dollars:.2f} | "
+                f"{dollars / len(mine):.3f} | {mean(r['seconds'] for r in mine):.0f} |"
+            )
+
+    calls = Counter(
+        call["name"] for r in rows if r["arm"] == "hybrid" and r["type"] == "decision" for call in r["tool_calls"]
     )
-    sql = sum(v for k, v in mix.items() if k in ("list_tables", "describe_table", "run_sql"))
-    lines += ["", f"hybrid on decision questions: {sum(mix.values())} tool calls, {sql} of them sql"]
-    (d / "tables.md").write_text("\n".join(lines) + "\n")
-    print("\n".join(lines))
-    figure(cell, model, d)
+    sql = sum(n for name, n in calls.items() if name in SQL_TOOLS)
+    lines += ["", f"hybrid on decision questions: {calls.total()} tool calls, {sql} of them sql"]
+    return lines
 
 
-def figure(cell, model, d):
+def figure(rows: list[Row], model: str, path: Path) -> None:
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    import numpy as np
 
     plt.rcParams.update(
         {
@@ -87,33 +92,35 @@ def figure(cell, model, d):
             "legend.frameon": False,
         }
     )
-    col = {"twin": "#1f3a5f", "raw": "#c9a46c", "hybrid": "#8fb39a"}
     fig, ax = plt.subplots(figsize=(7.5, 3.2))
-    x = np.arange(len(TYPES))
-    for j, a in enumerate(ARMS):
-        vals = [np.mean([cost(model, r["usage"]) for r in cell[(t, a)]]) if cell.get((t, a)) else np.nan for t in TYPES]
-        ax.bar(x + (j - 1) * 0.27, vals, 0.27, color=col[a], label=a)
-        for xi, t in zip(x, TYPES, strict=True):
-            rs = [r for r in cell.get((t, a), []) if r["expect_kind"] != "recorded"]
-            if rs and sum(r["correct"] for r in rs) < len(rs):
-                ax.text(
-                    xi + (j - 1) * 0.27,
-                    0.004,
-                    f"{sum(r['correct'] for r in rs)}/{len(rs)}",
-                    ha="center",
-                    fontsize=6.5,
-                    color="white",
-                    rotation=90,
-                    va="bottom",
-                )
-    ax.set_xticks(x, TYPES)
+    for offset, arm in enumerate(ARMS, start=-1):
+        for x, kind in enumerate(TYPES):
+            cell = [r for r in rows if r["arm"] == arm and r["type"] == kind]
+            if not cell:
+                continue
+            at = x + offset * BAR_WIDTH
+            ax.bar(at, mean(cost(model, r["usage"]) for r in cell), BAR_WIDTH, color=COLORS[arm])
+            answers = graded(cell)
+            if answers and not all(r["correct"] for r in answers):
+                ax.text(at, 0.004, score(answers), ha="center", va="bottom", fontsize=6.5, color="white", rotation=90)
+        ax.bar(0, 0, color=COLORS[arm], label=arm)
+    ax.set_xticks(range(len(TYPES)), TYPES)
     ax.set_ylabel("$ per question (opus, medium effort)")
     ax.set_title("cost per question by type; every bar is fully correct unless marked")
     ax.legend(fontsize=7)
     fig.tight_layout()
-    fig.savefig(d / "cost_by_type.png")
+    fig.savefig(path)
     plt.close(fig)
 
 
+def main(run_dir: Path) -> None:
+    model = json.loads(next(run_dir.glob("*summary.json")).read_text())["model"]
+    rows = load(run_dir)
+    lines = tables(rows, model)
+    (run_dir / "tables.md").write_text("\n".join(lines) + "\n")
+    print("\n".join(lines))
+    figure(rows, model, run_dir / "cost_by_type.png")
+
+
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(Path(sys.argv[1]))

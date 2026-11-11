@@ -1,16 +1,21 @@
+"""The tool surfaces each arm of the eval gives the model: the twin, raw SQL, or both."""
+
 import json
 import sqlite3
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 from mm.twin import Twin
 
+Args = dict[str, Any]
+MAX_ROWS = 300
+MAX_RESULT_CHARS = 60_000
 
-def _schema(props, required=None):
-    return {"type": "object", "properties": props, "required": required or list(props), "additionalProperties": False}
 
-
-def _tool(name, description, props):
-    return {"name": name, "description": description, "strict": True, "input_schema": _schema(props)}
+def _tool(name: str, description: str, props: dict[str, Args]) -> Args:
+    schema = {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+    return {"name": name, "description": description, "strict": True, "input_schema": schema}
 
 
 STR = {"type": "string"}
@@ -73,11 +78,11 @@ RAW_TOOLS = [
 class TwinTools:
     tools = TWIN_TOOLS
 
-    def __init__(self, path, actor):
+    def __init__(self, path: Path, actor: str):
         self.twin = Twin(path)
         self.actor = actor
 
-    def call(self, name, args):
+    def call(self, name: str, args: Args) -> Any:
         t = self.twin
         if name == "get_overview":
             return t.overview()
@@ -106,12 +111,12 @@ class TwinTools:
 class RawTools:
     tools = RAW_TOOLS
 
-    def __init__(self, path, actor):
+    def __init__(self, path: Path, actor: str):
         self.ro = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         self.rw = sqlite3.connect(path)
         self.actor = actor
 
-    def call(self, name, args):
+    def call(self, name: str, args: Args) -> Any:
         if name == "list_tables":
             names = [
                 r[0]
@@ -125,9 +130,9 @@ class RawTools:
             return {"columns": [d[0] for d in cur.description], "first_rows": cur.fetchall()}
         if name == "run_sql":
             cur = self.ro.execute(args["query"])
-            rows = cur.fetchmany(301)
-            out = {"columns": [d[0] for d in cur.description or []], "rows": rows[:300]}
-            if len(rows) > 300:
+            rows = cur.fetchmany(MAX_ROWS + 1)
+            out = {"columns": [d[0] for d in cur.description or []], "rows": rows[:MAX_ROWS]}
+            if len(rows) > MAX_ROWS:
                 out["truncated"] = True
             return out
         if name == "read_log":
@@ -149,11 +154,11 @@ SQL_TOOLS = ("list_tables", "describe_table", "run_sql")
 class HybridTools:
     tools = TWIN_TOOLS + [t for t in RAW_TOOLS if t["name"] in SQL_TOOLS]
 
-    def __init__(self, path, actor):
+    def __init__(self, path: Path, actor: str):
         self.twin = TwinTools(path, actor)
         self.raw = RawTools(path.parent / "raw.db", actor)
 
-    def call(self, name, args):
+    def call(self, name: str, args: Args) -> Any:
         if name in SQL_TOOLS:
             return self.raw.call(name, args)
         return self.twin.call(name, args)
@@ -162,8 +167,9 @@ class HybridTools:
 ARMS = {"twin": TwinTools, "raw": RawTools, "hybrid": HybridTools}
 
 
-def run_tool(arm, name, args):
+def run_tool(arm: TwinTools | RawTools | HybridTools, name: str, args: Args) -> tuple[str, bool]:
+    """Run one tool call. Failures go back to the model as an error result, not an exception."""
     try:
-        return json.dumps(arm.call(name, args), default=str)[:60000], False
+        return json.dumps(arm.call(name, args), default=str)[:MAX_RESULT_CHARS], False
     except Exception as e:
         return f"Error: {type(e).__name__}: {e}", True

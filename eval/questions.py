@@ -1,3 +1,8 @@
+"""Generate the eval cases and their expected answers.
+
+python -m eval.questions
+"""
+
 import json
 import sys
 from pathlib import Path

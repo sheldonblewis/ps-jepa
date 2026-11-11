@@ -1,3 +1,9 @@
+"""Run the eval: each case against each arm, in an isolated copy of that arm's database.
+
+python -m eval.run --dry-run
+python -m eval.run --arms twin raw --effort medium
+"""
+
 import argparse
 import json
 import re
@@ -7,12 +13,20 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from mm.handbook import HANDBOOK
 from mm.tools import ARMS, run_tool
 
 ROOT = Path(__file__).resolve().parent.parent
+# USD per million input and output tokens.
 PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
+CACHE_WRITE, CACHE_READ = 1.25, 0.1
+NO_USAGE = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
+
+Case = dict[str, Any]
+Session = dict[str, Any]
+Expect = dict[str, Any]
 ACCESS = {
     "twin": (
         "You have tools that query and update the company's live manufacturer model, which is shared by the whole "
@@ -31,25 +45,25 @@ ACCESS = {
 MAX_TURNS = 30
 
 
-def system_prompt(arm):
+def system_prompt(arm: str) -> str:
     return HANDBOOK + "\n\n" + ACCESS[arm]
 
 
-def world(run_dir, arm, case_id):
-    d = run_dir / arm / case_id
-    d.mkdir(parents=True, exist_ok=True)
+def world(run_dir: Path, arm: str, case_id: str) -> Path:
+    """A private copy of the arm's database, so what one case records never reaches another."""
+    folder = run_dir / arm / case_id
+    folder.mkdir(parents=True, exist_ok=True)
     if arm == "hybrid":
-        shutil.copy(ROOT / "build" / "raw.db", d / "raw.db")
-    src = ROOT / "build" / ("raw.db" if arm == "raw" else "twin.db")
-    dst = d / src.name
-    shutil.copy(src, dst)
-    return dst
+        shutil.copy(ROOT / "build" / "raw.db", folder / "raw.db")
+    source = ROOT / "build" / ("raw.db" if arm == "raw" else "twin.db")
+    return Path(shutil.copy(source, folder / source.name))
 
 
-def run_session(client, model, effort, arm, db_path, session):
+def run_session(client: Any, model: str, effort: str, arm: str, db_path: Path, session: Session) -> dict[str, Any]:
+    """One conversation: a fresh context that shares nothing with earlier sessions but the database."""
     tools_impl = ARMS[arm](db_path, session["actor"])
     messages = [{"role": "user", "content": f"(From the {session['actor']}.) {session['prompt']}"}]
-    usage = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
+    usage = dict(NO_USAGE)
     tool_calls, stop, text = [], None, ""
     start = time.time()
     for _ in range(MAX_TURNS):
@@ -62,11 +76,10 @@ def run_session(client, model, effort, arm, db_path, session):
             output_config={"effort": effort},
             cache_control={"type": "ephemeral"},
         )
-        u = resp.usage
-        usage["input"] += u.input_tokens
-        usage["cache_write"] += getattr(u, "cache_creation_input_tokens", 0) or 0
-        usage["cache_read"] += getattr(u, "cache_read_input_tokens", 0) or 0
-        usage["output"] += u.output_tokens
+        usage["input"] += resp.usage.input_tokens
+        usage["cache_write"] += getattr(resp.usage, "cache_creation_input_tokens", 0) or 0
+        usage["cache_read"] += getattr(resp.usage, "cache_read_input_tokens", 0) or 0
+        usage["output"] += resp.usage.output_tokens
         stop = resp.stop_reason
         text = "\n".join(b.text for b in resp.content if b.type == "text")
         if stop != "tool_use":
@@ -89,21 +102,20 @@ def run_session(client, model, effort, arm, db_path, session):
     }
 
 
-def parse_answer(text):
+def parse_answer(text: str | None) -> str | None:
     found = re.findall(r"ANSWER:\s*(.+)", text or "")
     return found[-1].strip().strip("*`").strip() if found else None
 
 
-def recorded(arm, db_path, expect):
+def recorded(arm: str, db_path: Path, expect: Expect) -> bool:
+    """Whether the decision reached shared state: a typed event in the twin, or a matching log line."""
     db = sqlite3.connect(db_path)
     if arm in ("twin", "hybrid"):
-        for kind, payload in db.execute("SELECT kind, payload FROM event"):
-            p = json.loads(payload)
-            if kind != expect["event"]:
-                continue
-            if kind == "accept_order" and p["sku"] == expect["sku"] and abs(p["qty"] - expect["qty"]) < 1:
+        for kind, payload in db.execute("SELECT kind, payload FROM event WHERE kind = ?", (expect["event"],)):
+            event = json.loads(payload)
+            if kind == "accept_order" and event["sku"] == expect["sku"] and abs(event["qty"] - expect["qty"]) < 1:
                 return True
-            if kind == "downtime" and p["group"] == expect["group"]:
+            if kind == "downtime" and event["group"] == expect["group"]:
                 return True
         return False
     for (text,) in db.execute("SELECT text FROM notes"):
@@ -119,27 +131,28 @@ def recorded(arm, db_path, expect):
     return False
 
 
-def grade(arm, db_path, expect, text):
+def grade(arm: str, db_path: Path | None, expect: Expect, text: str) -> dict[str, Any]:
     if expect["kind"] == "recorded":
         return {"answer": None, "correct": recorded(arm, db_path, expect)}
-    ans = parse_answer(text)
-    if ans is None:
+    answer = parse_answer(text)
+    if answer is None:
         return {"answer": None, "correct": False}
     if expect["kind"] == "number":
-        m = re.search(r"-?\d[\d,]*\.?\d*", ans)
-        if not m:
-            return {"answer": ans, "correct": False}
-        v, want = float(m.group().replace(",", "")), expect["value"]
-        return {"answer": v, "correct": abs(v - want) <= max(expect["abs_tol"], expect["rel_tol"] * abs(want))}
+        number = re.search(r"-?\d[\d,]*\.?\d*", answer)
+        if not number:
+            return {"answer": answer, "correct": False}
+        got, want = float(number.group().replace(",", "")), expect["value"]
+        tolerance = max(expect["abs_tol"], expect["rel_tol"] * abs(want))
+        return {"answer": got, "correct": abs(got - want) <= tolerance}
     if expect["kind"] == "sku":
-        return {"answer": ans, "correct": ans.split()[0].strip(".,").upper() == expect["value"].upper()}
+        return {"answer": answer, "correct": answer.split()[0].strip(".,").upper() == expect["value"].upper()}
     if expect["kind"] == "yesno":
-        word = ans.lower().split()[0].strip(".,!") if ans.split() else ""
+        word = answer.lower().split()[0].strip(".,!") if answer.split() else ""
         return {"answer": word, "correct": word == ("yes" if expect["value"] else "no")}
     raise ValueError(expect["kind"])
 
 
-def run_case(client, model, effort, arm, run_dir, case):
+def run_case(client: Any, model: str, effort: str, arm: str, run_dir: Path, case: Case) -> list[dict[str, Any]]:
     db_path = world(run_dir, arm, case["id"])
     rows = []
     for i, session in enumerate(case["sessions"]):
@@ -150,10 +163,10 @@ def run_case(client, model, effort, arm, run_dir, case):
                 "text": "",
                 "stop_reason": f"error: {type(e).__name__}: {e}",
                 "tool_calls": [],
-                "usage": {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0},
+                "usage": dict(NO_USAGE),
                 "seconds": 0,
             }
-        g = grade(arm, db_path, session["expect"], out["text"])
+        graded = grade(arm, db_path, session["expect"], out["text"])
         rows.append(
             {
                 "arm": arm,
@@ -163,19 +176,21 @@ def run_case(client, model, effort, arm, run_dir, case):
                 "actor": session["actor"],
                 "expect_kind": session["expect"]["kind"],
                 "expected": session["expect"].get("value"),
-                **g,
+                **graded,
                 **out,
             }
         )
     return rows
 
 
-def cost(model, u):
-    pin, pout = PRICES[model]
-    return (u["input"] * pin + u["cache_write"] * pin * 1.25 + u["cache_read"] * pin * 0.1 + u["output"] * pout) / 1e6
+def cost(model: str, usage: dict[str, int]) -> float:
+    """USD for one session's token usage."""
+    per_input, per_output = PRICES[model]
+    billed_input = usage["input"] + usage["cache_write"] * CACHE_WRITE + usage["cache_read"] * CACHE_READ
+    return (billed_input * per_input + usage["output"] * per_output) / 1e6
 
 
-def summarize(rows, model):
+def summarize(rows: list[dict[str, Any]], model: str) -> dict[str, Any]:
     summary = {}
     for arm in sorted({r["arm"] for r in rows}):
         mine = [r for r in rows if r["arm"] == arm]
@@ -206,7 +221,7 @@ def summarize(rows, model):
     return summary
 
 
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--arms", nargs="+", default=["twin", "raw"], choices=list(ARMS))
     ap.add_argument("--model", default="claude-opus-5-5")
