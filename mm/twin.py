@@ -175,50 +175,66 @@ class Twin:
         }
 
     def project(self, sku_id, horizon_days, extra_qty=0.0, due_in_days=None):
+        due = due_in_days or horizon_days
+        if horizon_days < 1:
+            raise ValueError("horizon_days must be at least 1")
+        if extra_qty < 0:
+            raise ValueError("extra_qty cannot be negative")
+        if not 1 <= due <= horizon_days:
+            raise ValueError(f"due_in_days must be between 1 and horizon_days ({horizon_days})")
+
         sku = self.sku(sku_id)
         position = self.position(sku_id)
         group = self.group(sku["grp"])
-        due = due_in_days or horizon_days
         spare_units = group["spare_tons_per_day"] / sku["ton_per_unit"] if sku["ton_per_unit"] else 0.0
-        downtime = group["scheduled_downtime"]
+        days = range(1, horizon_days + 1)
+        fraction = {
+            day: min(
+                [
+                    1.0,
+                    *(
+                        d["capacity_fraction"]
+                        for d in group["scheduled_downtime"]
+                        if d["from_day"] <= day <= d["to_day"]
+                    ),
+                ]
+            )
+            for day in days
+        }
 
-        def down_on(day):
-            return [d["capacity_fraction"] for d in downtime if d["from_day"] <= day <= d["to_day"]]
+        def run(qty):
+            net, made, trace = position["available_units"], 0.0, []
+            for day in days:
+                net += position["avg_daily_production_units"] * fraction[day] - position["avg_daily_demand_units"]
+                if day <= due and fraction[day] == 1.0:
+                    step = min(spare_units, qty - made)
+                    made += step
+                    net += step
+                if day == due:
+                    net -= qty
+                trace.append(net)
+            return trace, made
 
-        net = position["available_units"]
-        extra_made = 0.0
-        first_shortfall = None
-        trace = []
-        for day in range(1, horizon_days + 1):
-            fraction = min([1.0, *down_on(day)])
-            net += position["avg_daily_production_units"] * fraction - position["avg_daily_demand_units"]
-            if extra_qty and day <= due and fraction == 1.0:
-                made = min(spare_units, extra_qty - extra_made)
-                extra_made += made
-                net += made
-            if extra_qty and day == due:
-                net -= extra_qty
-            if net < 0 and first_shortfall is None:
-                first_shortfall = day
-            trace.append(round(net, 1))
-
+        trace, extra_made = run(extra_qty)
+        first_shortfall = next((day for day, net in zip(days, trace, strict=True) if net < 0), None)
         result = {
             "sku": sku_id,
             "horizon_days": horizon_days,
             "starting_available_units": position["available_units"],
-            "ending_available_units": trace[-1],
+            "ending_available_units": round(trace[-1], 1),
             "first_shortfall_day": first_shortfall,
-            "daily_available_units": trace,
+            "daily_available_units": [round(net, 1) for net in trace],
         }
         if extra_qty:
-            open_days = sum(1 for day in range(1, due + 1) if not down_on(day))
-            base_at_due = trace[due - 1] + extra_qty - extra_made
+            baseline, _ = run(0.0)
+            spare_by_due = spare_units * sum(1 for day in days if day <= due and fraction[day] == 1.0)
+            headroom = min(baseline[due - 1 :]) + spare_by_due if min(baseline) >= 0 else 0.0
             result |= {
                 "extra_order_units": extra_qty,
                 "extra_due_in_days": due,
                 "extra_units_from_spare_capacity": round(extra_made, 1),
                 "feasible_without_shortfall": first_shortfall is None,
-                "max_feasible_extra_units": round(max(0.0, base_at_due + spare_units * open_days), 1),
+                "max_feasible_extra_units": round(max(0.0, headroom), 1),
             }
         return result
 

@@ -88,7 +88,7 @@ def load(raw=RAW):
     for node, plant, storage in read_csv(raw / LOCATIONS)[1:]:
         if (node, plant, storage) not in seen:
             seen.add((node, plant, storage))
-            out.locations.append({"sku": node, "plant": plant, "storage": storage.replace(".0", "")})
+            out.locations.append({"sku": node, "plant": plant, "storage": storage.removesuffix(".0")})
 
     tables = {}
     for flow, name in FLOWS.items():
