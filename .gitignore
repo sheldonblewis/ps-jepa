@@ -3,4 +3,4 @@ build/
 runs/
 __pycache__/
 .env
-README.local.md
+*.egg-info/

@@ -2,10 +2,13 @@
 name = "manufacturer-model"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["anthropic", "matplotlib"]
+dependencies = ["anthropic", "matplotlib", "numpy"]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
+
+[tool.setuptools]
+packages = ["mm", "eval"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
