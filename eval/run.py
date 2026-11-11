@@ -171,7 +171,7 @@ def run_case(client, model, effort, arm, run_dir, case):
 
 
 def cost(model, u):
-    pin, pout = PRICES.get(model, PRICES["claude-opus-5-5"])
+    pin, pout = PRICES[model]
     return (u["input"] * pin + u["cache_write"] * pin * 1.25 + u["cache_read"] * pin * 0.1 + u["output"] * pout) / 1e6
 
 
