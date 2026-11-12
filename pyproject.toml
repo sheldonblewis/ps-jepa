@@ -6,6 +6,7 @@ dependencies = ["anthropic", "matplotlib", "numpy"]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
+derive = ["xlrd"]
 
 [tool.setuptools]
 packages = ["mm", "eval"]
