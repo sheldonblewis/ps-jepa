@@ -14,11 +14,12 @@ from typing import Any
 
 import numpy as np
 
-from mm import store, upstream
+from mm import history, store, upstream
 from mm.records import Flow, PurchaseOrder
 from mm.store import WINDOW_DAYS
 
-EVENT_KINDS = ("accept_order", "production_change", "downtime", "note")
+EVENT_KINDS = ("accept_order", "close_order", "production_change", "downtime", "note")
+ORDER_OUTCOMES = ("booked", "cancelled")
 DEFAULT_PATHS = 2000
 
 POSITIONS = """
@@ -38,7 +39,10 @@ JOIN (
 ) r ON r.sku = s.id
 LEFT JOIN (
     SELECT payload ->> '$.sku' AS sku, SUM(payload ->> '$.qty') AS qty
-    FROM event WHERE kind = 'accept_order' GROUP BY 1
+    FROM event
+    WHERE kind = 'accept_order'
+      AND id NOT IN (SELECT payload ->> '$.order' FROM event WHERE kind = 'close_order')
+    GROUP BY 1
 ) a ON a.sku = s.id
 WHERE s.{column} = :value
 ORDER BY s.id
@@ -91,11 +95,11 @@ class Twin:
             raise KeyError(f"unknown SKU {sku_id!r}")
         return rows[0]
 
-    def _report(self, row: sqlite3.Row) -> dict[str, Any]:
+    def _report(self, row: sqlite3.Row | dict[str, Any], as_of: str | None = None) -> dict[str, Any]:
         available = row["factory"] + row["storage"] - row["backlog"]
         return {
             "sku": row["sku"],
-            "as_of": self.meta("as_of"),
+            "as_of": as_of or self.meta("as_of"),
             "factory_stock_units": round(row["factory"], 1),
             "storage_stock_units": round(row["storage"], 1),
             "open_backlog_units": round(row["backlog"], 1),
@@ -106,8 +110,38 @@ class Twin:
             "days_of_cover": round(available / row["demand"], 1) if row["demand"] > 0 else None,
         }
 
-    def position(self, sku_id: str) -> dict[str, Any]:
-        return self._report(self._one(sku_id))
+    def position(self, sku_id: str, as_of: str | None = None) -> dict[str, Any]:
+        """A product's position today, or as it stood at the end of a past day."""
+        if as_of is None or as_of == self.meta("as_of"):
+            return self._report(self._one(sku_id))
+        if not self.meta("history_start") <= as_of <= self.meta("as_of"):
+            raise ValueError(f"{as_of} is outside the recorded history")
+        low = self.db.execute("SELECT factory_low, storage_low, backlog_low FROM balance WHERE sku = ?", (sku_id,))
+        if (lows := low.fetchone()) is None:
+            raise KeyError(f"unknown SKU {sku_id!r}")
+        made, issued, delivered, ordered = history.totals_at(self.db, sku_id, as_of)
+        accepted = self.db.execute(
+            "SELECT COALESCE(SUM(payload ->> '$.qty'), 0) FROM event a "
+            "WHERE kind = 'accept_order' AND payload ->> '$.sku' = ?1 AND model_date <= ?2 AND NOT EXISTS ("
+            "    SELECT 1 FROM event c WHERE c.kind = 'close_order' AND c.payload ->> '$.order' = a.id "
+            "    AND c.model_date <= ?2)",
+            (sku_id, as_of),
+        ).fetchone()[0]
+        demand, production = self.db.execute(
+            "SELECT AVG(sales_order), AVG(production) FROM flow WHERE sku = ?1 AND date IN ("
+            "    SELECT date FROM day WHERE date <= ?2 ORDER BY date DESC LIMIT ?3)",
+            (sku_id, as_of, WINDOW_DAYS),
+        ).fetchone()
+        row = {
+            "sku": sku_id,
+            "factory": made - issued - lows["factory_low"],
+            "storage": issued - delivered - lows["storage_low"],
+            "backlog": ordered - delivered - lows["backlog_low"] + accepted,
+            "accepted": accepted,
+            "demand": demand or 0.0,
+            "production": production or 0.0,
+        }
+        return self._report(row, as_of)
 
     def _group(self, group: str) -> tuple[list[sqlite3.Row], float, float, list[dict[str, Any]]]:
         rows = self._positions("grp", group)
@@ -279,7 +313,7 @@ class Twin:
                     "promised": o["promised"],
                     "days_overdue": max(0, (today - date.fromisoformat(o["promised"])).days),
                 }
-                for o in upstream.open_orders(self.db, row["id"])
+                for o in upstream.open_orders(self.db, "material", row["id"])
             ],
             "used_by": products,
         }
@@ -298,14 +332,16 @@ class Twin:
         materials = [self._material(row) for row in upstream.stock(self.db, "WHERE m.supplier = ?", (supplier_id,))]
         materials.sort(key=lambda m: (m["days_of_cover"] is None, m["days_of_cover"] or 0))
         received, late = record["orders_received"], record["orders_late"]
+        today = self.meta("as_of")
+        placed = upstream.open_orders(self.db, "supplier", supplier_id)
         return {
             "supplier": supplier_id,
             "spend_area": record["spend_area"],
             "orders_received": received,
             "share_late": round(late / received, 3) if received else None,
             "avg_days_late_when_late": round(record["days_late"] / late, 1) if late else None,
-            "open_orders": sum(len(m["open_orders"]) for m in materials),
-            "overdue_orders": sum(o["days_overdue"] > 0 for m in materials for o in m["open_orders"]),
+            "open_orders": len(placed),
+            "overdue_orders": sum(o["promised"] < today for o in placed),
             "materials": [
                 {k: m[k] for k in ("material", "on_hand_units", "planned_daily_use_units", "days_of_cover", "used_by")}
                 for m in materials
@@ -324,13 +360,20 @@ class Twin:
         """
         if delay_days < 0 or horizon_days < 1:
             raise ValueError("delay_days cannot be negative and horizon_days must be at least 1")
-        theirs = [m for (m,) in self.db.execute("SELECT id FROM material WHERE supplier = ?", (supplier_id,))]
-        if not theirs:
+        if not self.db.execute("SELECT 1 FROM supplier WHERE id = ?", (supplier_id,)).fetchone():
             raise KeyError(f"unknown supplier {supplier_id!r}")
+        theirs = [
+            m
+            for (m,) in self.db.execute(
+                "SELECT id FROM material WHERE supplier = ?1 UNION "
+                "SELECT material FROM purchase_order WHERE supplier = ?1 AND received IS NULL ORDER BY 1",
+                (supplier_id,),
+            )
+        ]
         positions = self._everything()
         today = date.fromisoformat(self.meta("as_of")).toordinal()
         before = upstream.outlook(self.db, positions, today, horizon_days)
-        after = upstream.outlook(self.db, positions, today, horizon_days, dict.fromkeys(theirs, delay_days))
+        after = upstream.outlook(self.db, positions, today, horizon_days, supplier_id, delay_days)
         empty_before, empty_after = before.first_empty(), after.first_empty()
         short_before, short_after = before.first_short(), after.first_short()
         lost = dict(zip(after.products, (after.lost_output - before.lost_output).tolist(), strict=True))
@@ -375,6 +418,58 @@ class Twin:
             ),
         }
 
+    def history(self, kind: str, id: str = "", months: int = 12) -> dict[str, Any]:
+        """Month-by-month record of a product, material, supplier or the whole company, oldest first.
+
+        Each also lists the facts about it that have changed and, where materials are involved,
+        the spells when one was effectively out (less than a day's use on hand).
+        """
+        if kind not in HISTORY:
+            raise ValueError(f"kind must be one of {tuple(HISTORY)}")
+        rows = self.db.execute(HISTORY[kind], {"id": id, "months": months}).fetchall()
+        if not rows:
+            raise KeyError(f"no history for {kind} {id!r}")
+        out: dict[str, Any] = {"kind": kind, "months": [_rounded(dict(r)) for r in reversed(rows)]}
+        if kind != "company":
+            out[kind] = id
+            out["changes"] = self._changes(CHANGES_TO[kind], {"id": id})
+        first = out["months"][0]["month"] + "-00"
+        scope = {"material": "material = ?", "supplier": "supplier = ?"}.get(kind)
+        if kind != "product":
+            args = (first, id) if scope else (first,)
+            out["shortages"] = history.spells(self.db, f"last >= ? AND {scope or 'TRUE'}", args)
+        return out
+
+    def _changes(self, where: str, args: dict[str, str]) -> list[dict[str, Any]]:
+        rows = self.db.execute(
+            "SELECT kind, id, field, value AS was, valid_from AS 'from', valid_to AS until, recorded_at AS learned "
+            f"FROM superseded WHERE {where} ORDER BY valid_to, id, field",
+            args,
+        )
+        return [dict(r) for r in rows]
+
+    def changes(self, since: str) -> dict[str, Any]:
+        """Everything that stopped being true, and every update and decision, on or after `since`."""
+        events = self.db.execute("SELECT * FROM event WHERE model_date >= ? ORDER BY id", (since,))
+        return {
+            "since": since,
+            "facts": self._changes("valid_to >= :since", {"since": since}),
+            "events": [dict(r) | {"payload": json.loads(r["payload"])} for r in events],
+        }
+
+    def allocation(self, month: str | None = None) -> dict[str, Any]:
+        """Where money sat at the end of a month: by supplier for materials and open orders, by group for goods."""
+        month = month or self.db.execute("SELECT MAX(id) FROM period").fetchone()[0]
+        if not self.db.execute("SELECT 1 FROM period WHERE id = ?", (month,)).fetchone():
+            raise KeyError(f"no recorded month {month!r}")
+        suppliers = self.db.execute(ALLOCATION_BY_SUPPLIER, (month,)).fetchall()
+        groups = self.db.execute(ALLOCATION_BY_GROUP, (month,)).fetchall()
+        return {
+            "month": month,
+            "by_supplier": [_rounded(dict(r)) for r in suppliers],
+            "finished_goods_by_group": [_rounded(dict(r)) for r in groups],
+        }
+
     def place_order(self, reference: str, material_id: str, qty: float, promised: str) -> None:
         upstream.place_order(self.db, PurchaseOrder(reference, material_id, self.meta("as_of"), promised, qty))
 
@@ -391,6 +486,19 @@ class Twin:
                 "qty": float(payload["qty"]),
                 "due_in_days": int(payload.get("due_in_days", 0)),
             }
+        if kind == "close_order":
+            if payload["outcome"] not in ORDER_OUTCOMES:
+                raise ValueError(f"outcome must be one of {ORDER_OUTCOMES}")
+            payload = {"order": int(payload["order"]), "outcome": payload["outcome"]}
+            state = self.db.execute(
+                "SELECT kind, EXISTS (SELECT 1 FROM event c WHERE c.kind = 'close_order' "
+                "AND c.payload ->> '$.order' = e.id) FROM event e WHERE id = ?",
+                (payload["order"],),
+            ).fetchone()
+            if state is None or state[0] != "accept_order":
+                raise KeyError(f"event {payload['order']} is not an accepted order")
+            if state[1]:
+                raise ValueError(f"order {payload['order']} is already closed")
         if kind == "downtime":
             payload = {
                 "group": payload["group"],
@@ -399,8 +507,15 @@ class Twin:
                 "capacity_fraction": float(payload.get("capacity_fraction", 0.0)),
             }
         cursor = self.db.execute(
-            "INSERT INTO event (recorded_at, actor, kind, payload, note) VALUES (?, ?, ?, ?, ?)",
-            (datetime.now(UTC).isoformat(timespec="seconds"), actor, kind, json.dumps(payload), note),
+            "INSERT INTO event (recorded_at, actor, kind, payload, note, model_date) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                datetime.now(UTC).isoformat(timespec="seconds"),
+                actor,
+                kind,
+                json.dumps(payload),
+                note,
+                self.meta("as_of"),
+            ),
         )
         self.db.commit()
         return {"event_id": cursor.lastrowid, "kind": kind, "payload": payload}
@@ -422,6 +537,71 @@ class Twin:
             ],
             "recent_events": self.events(limit=10),
         }
+
+
+def _rounded(row: dict[str, Any]) -> dict[str, Any]:
+    return {key: round(value, 2) if isinstance(value, float) else value for key, value in row.items()}
+
+
+# Stock and availability add the inferred opening balances to the running totals at each month end.
+HISTORY = {
+    "product": """
+        SELECT p.period AS month, p.production, p.sales_order AS demand, p.delivery AS delivered,
+               p.made - p.delivered - b.factory_low - b.storage_low AS stock_end_units,
+               p.made - p.ordered - b.factory_low - b.storage_low + b.backlog_low AS available_end_units,
+               p.lowest - b.factory_low - b.storage_low + b.backlog_low AS lowest_available_units,
+               p.unit_value
+        FROM product_period p JOIN balance b ON b.sku = p.sku
+        WHERE p.sku = :id ORDER BY p.period DESC LIMIT :months""",
+    "material": """
+        SELECT period AS month, supplier, received, used, on_hand AS on_hand_end_units, unit_cost,
+               on_hand * unit_cost AS stock_value, low_days
+        FROM material_period WHERE material = :id ORDER BY period DESC LIMIT :months""",
+    "supplier": """
+        SELECT period AS month, orders_received, orders_late,
+               CASE WHEN orders_late THEN days_late / orders_late END AS avg_days_late_when_late,
+               spend, open_value AS open_order_value
+        FROM supplier_period WHERE supplier = :id ORDER BY period DESC LIMIT :months""",
+    "company": """
+        SELECT p.id AS month, g.production, g.demand, g.finished_goods,
+               COALESCE(m.materials, 0) AS materials_on_hand, COALESCE(s.open_orders, 0) AS open_purchase_orders,
+               COALESCE(s.orders_received, 0) AS orders_received, COALESCE(s.orders_late, 0) AS orders_late,
+               COALESCE(m.low_days, 0) AS material_low_days
+        FROM period p
+        JOIN (SELECT q.period, SUM(q.production) AS production, SUM(q.sales_order) AS demand,
+                     SUM((q.made - q.delivered - b.factory_low - b.storage_low) * q.unit_value) AS finished_goods
+              FROM product_period q JOIN balance b ON b.sku = q.sku GROUP BY q.period) g ON g.period = p.id
+        LEFT JOIN (SELECT period, SUM(on_hand * unit_cost) AS materials, SUM(low_days) AS low_days
+                   FROM material_period GROUP BY period) m ON m.period = p.id
+        LEFT JOIN (SELECT period, SUM(open_value) AS open_orders, SUM(orders_received) AS orders_received,
+                          SUM(orders_late) AS orders_late
+                   FROM supplier_period GROUP BY period) s ON s.period = p.id
+        WHERE :id = '' ORDER BY p.id DESC LIMIT :months""",
+}
+
+# A recipe line is filed under "sku|material", so it belongs to both its product and its material.
+# A supplier's changes are the materials it used to supply.
+CHANGES_TO = {
+    "product": "(kind = 'product' AND id = :id) OR (kind = 'requirement' AND substr(id, 1, instr(id, '|') - 1) = :id)",
+    "material": "(kind = 'material' AND id = :id) OR (kind = 'requirement' AND substr(id, instr(id, '|') + 1) = :id)",
+    "supplier": "kind = 'material' AND field = 'supplier' AND value = :id",
+}
+
+ALLOCATION_BY_SUPPLIER = """
+SELECT s.supplier, COALESCE(m.value, 0) AS materials_on_hand, s.open_value AS open_purchase_orders,
+       s.spend AS received_this_month
+FROM supplier_period s
+LEFT JOIN (SELECT supplier, SUM(on_hand * unit_cost) AS value FROM material_period
+           WHERE period = ?1 GROUP BY supplier) m ON m.supplier = s.supplier
+WHERE s.period = ?1
+ORDER BY COALESCE(m.value, 0) + s.open_value DESC
+"""
+
+ALLOCATION_BY_GROUP = """
+SELECT k.grp AS 'group', SUM((p.made - p.delivered - b.factory_low - b.storage_low) * p.unit_value) AS finished_goods
+FROM product_period p JOIN balance b ON b.sku = p.sku JOIN sku k ON k.id = p.sku
+WHERE p.period = ?1 GROUP BY k.grp ORDER BY 2 DESC
+"""
 
 
 @dataclass(frozen=True)

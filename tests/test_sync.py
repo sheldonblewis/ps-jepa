@@ -9,7 +9,22 @@ from mm.twin import Twin
 from .test_store import assert_close
 
 EARLY, FULL = 120, 200
-TABLES = ("sku", "flow", "balance", "group_day", "assumption", "supplier", "material", "bom", "purchase_order")
+TABLES = (
+    "sku",
+    "flow",
+    "balance",
+    "group_day",
+    "assumption",
+    "supplier",
+    "material",
+    "bom",
+    "purchase_order",
+    "period",
+    "product_period",
+    "material_period",
+    "supplier_period",
+    "shortage",
+)
 
 
 def contents(twin):

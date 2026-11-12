@@ -5,7 +5,11 @@ after the last recorded one, products, suppliers and materials it does not know,
 with new references, and deliveries of orders it holds as open. Applying the same source twice
 changes nothing the second time, so a source can simply be re-exported in full and re-read.
 
-History is not revised: a changed figure for a day already recorded is ignored. A day is taken as
+A fact that differs from what the twin holds (a material's supplier, cost or lead time, a recipe
+quantity, a product's group or making cost) is treated as a change from now on, not a correction
+of the past: the old value is kept in `superseded` with the days it held.
+
+Flows are not revised: a changed figure for a day already recorded is ignored. A day is taken as
 complete the first time it appears, so a source should hold closed days only.
 """
 
@@ -15,19 +19,21 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
-from mm import store, upstream
+from mm import history, store, upstream
 from mm.records import Canonical, Flow, Upstream
 
 ACTOR = "sync"
 EVENT = "update"
+MATERIAL_FACTS = ("supplier", "unit_cost", "lead_days")
 
 
 def update(db: sqlite3.Connection, canonical: Canonical) -> dict[str, Any]:
     """Apply what is new in `canonical` and log a summary of it in the event log."""
     (as_of,) = db.execute("SELECT value FROM meta WHERE key = 'as_of'").fetchone()
-    summary = {"products": _new_products(db, canonical)}
-    if canonical.upstream:
-        summary |= _new_supply(db, canonical.upstream)
+    with db:
+        summary = _products(db, canonical, as_of)
+        if canonical.upstream:
+            summary |= _supply(db, canonical.upstream, as_of)
 
     days: dict[str, list[Flow]] = defaultdict(list)
     for flow in canonical.flows:
@@ -37,39 +43,74 @@ def update(db: sqlite3.Connection, canonical: Canonical) -> dict[str, Any]:
         store.append_day(db, day, days[day])
     summary |= {"days": len(days), "flows": sum(map(len, days.values()))}
 
+    stale = None
     if canonical.upstream:
-        added, delivered = upstream.absorb(db, canonical.upstream.orders)
+        added, delivered, stale = upstream.absorb(db, canonical.upstream.orders)
         summary |= {"orders": added, "deliveries": delivered}
     summary["through"] = max(days, default=as_of)
     if any(value for key, value in summary.items() if key != "through"):
         with db:
+            # Months were summarised as their days arrived, before these orders were known.
+            history.summarise_from(db, (stale or summary["through"])[:7])
             db.execute(
-                "INSERT INTO event (recorded_at, actor, kind, payload, note) VALUES (?, ?, ?, ?, '')",
-                (datetime.now(UTC).isoformat(timespec="seconds"), ACTOR, EVENT, json.dumps(summary)),
+                "INSERT INTO event (recorded_at, actor, kind, payload, note, model_date) VALUES (?, ?, ?, ?, '', ?)",
+                (
+                    datetime.now(UTC).isoformat(timespec="seconds"),
+                    ACTOR,
+                    EVENT,
+                    json.dumps(summary),
+                    summary["through"],
+                ),
             )
     return summary
 
 
-def _new_products(db: sqlite3.Connection, canonical: Canonical) -> int:
-    known = {sku for (sku,) in db.execute("SELECT id FROM sku")}
-    new = [sku for sku in canonical.skus if sku["id"] not in known]
-    with db:
-        db.executemany("INSERT INTO sku VALUES (:id, :source_column, :group, :subgroup, :ton_per_unit)", new)
-        db.executemany("INSERT INTO balance VALUES (?, 0, 0, 0, 0, 0, 0, 0)", [(sku["id"],) for sku in new])
-    return len(new)
+def _products(db: sqlite3.Connection, canonical: Canonical, as_of: str) -> dict[str, int]:
+    held = dict(db.execute("SELECT id, grp FROM sku"))
+    new = [sku for sku in canonical.skus if sku["id"] not in held]
+    db.executemany("INSERT INTO sku VALUES (:id, :source_column, :group, :subgroup, :ton_per_unit)", new)
+    db.executemany("INSERT INTO balance VALUES (?, 0, 0, 0, 0, 0, 0, 0)", [(sku["id"],) for sku in new])
+    changed = 0
+    for sku in canonical.skus:
+        if held.get(sku["id"], sku["group"]) != sku["group"]:
+            history.supersede(db, "product", sku["id"], "group", held[sku["id"]], as_of)
+            db.execute("UPDATE sku SET grp = :group, subgroup = :subgroup WHERE id = :id", sku)
+            changed += 1
+    return {"products": len(new), "changes": changed}
 
 
-def _new_supply(db: sqlite3.Connection, supply: Upstream) -> dict[str, int]:
-    """Add suppliers, materials and requirements the twin does not have."""
+def _supply(db: sqlite3.Connection, supply: Upstream, as_of: str) -> dict[str, int]:
+    """Add suppliers, materials and recipe lines the twin lacks, and record the ones that changed."""
     before = db.total_changes
-    with db:
-        db.executemany("INSERT OR IGNORE INTO supplier (id, spend_area) VALUES (?, ?)", supply.suppliers)
-        suppliers = db.total_changes - before
-        db.executemany(
-            "INSERT OR IGNORE INTO material (id, supplier, unit_cost, lead_days, opening_stock) VALUES (?, ?, ?, ?, ?)",
-            supply.materials,
-        )
-        materials = db.total_changes - before - suppliers
-        db.executemany("INSERT OR IGNORE INTO bom SELECT ?1, ?2, ?3, made FROM balance WHERE sku = ?1", supply.bom)
-        db.executemany("INSERT OR IGNORE INTO product_cost VALUES (?, ?)", supply.conversion_cost.items())
-    return {"suppliers": suppliers, "materials": materials}
+    db.executemany("INSERT OR IGNORE INTO supplier (id, spend_area) VALUES (?, ?)", supply.suppliers)
+    suppliers = db.total_changes - before
+
+    held = {row[0]: row[1:] for row in db.execute(f"SELECT id, {', '.join(MATERIAL_FACTS)} FROM material")}
+    new = [m for m in supply.materials if m.id not in held]
+    db.executemany(
+        "INSERT INTO material (id, supplier, unit_cost, lead_days, opening_stock) VALUES (?, ?, ?, ?, ?)", new
+    )
+    changed = 0
+    for material in supply.materials:
+        for field, old in zip(MATERIAL_FACTS, held.get(material.id, ()), strict=False):
+            if (now := getattr(material, field)) != old:
+                history.supersede(db, "material", material.id, field, old, as_of)
+                db.execute(f"UPDATE material SET {field} = ? WHERE id = ?", (now, material.id))
+                changed += 1
+
+    recipe = {(sku, material): qty for sku, material, qty in db.execute("SELECT sku, material, qty FROM bom")}
+    for line in supply.bom:
+        old = recipe.get((line.sku, line.material), 0.0)
+        if line.qty != old:
+            history.supersede(db, "requirement", f"{line.sku}|{line.material}", "qty", old, as_of)
+            db.execute("INSERT OR IGNORE INTO bom (sku, material, qty) VALUES (?, ?, 0)", line[:2])
+            db.execute(upstream.REVISE, line._asdict())
+            changed += 1
+
+    costs = dict(db.execute("SELECT sku, conversion FROM product_cost"))
+    for sku, cost in supply.conversion_cost.items():
+        if sku in costs and costs[sku] != cost:
+            history.supersede(db, "product", sku, "conversion_cost", costs[sku], as_of)
+            changed += 1
+        db.execute("INSERT OR REPLACE INTO product_cost VALUES (?, ?)", (sku, cost))
+    return {"suppliers": suppliers, "materials": len(new), "supply_changes": changed}

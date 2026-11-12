@@ -24,6 +24,9 @@ it gives the current date, the product groups, known data issues and the most re
 - Demand and production rates are averages over the last {WINDOW_DAYS} recorded days.
 - Opening balances and group capacity are inferred from the history, not given; get_overview says how.
 - Material stock = opening stock + receipts - what production has used.
+- The model keeps what used to be true. A supplier, cost, lead time or recipe that changed is still on
+  record with the days it held (get_history, get_changes), and past months are summarised. When a question
+  is about a past date, answer from that date's state, not today's.
 - Projections assume recent rates continue. simulate says how often that goes wrong.
 - Tools named record_* change the model for everyone who uses it. Use them only for decisions actually taken.
 - If no tool answers a question, say so, or use run_sql and say that you did."""

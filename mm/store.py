@@ -3,14 +3,14 @@
 Queries never scan a SKU's history. Each SKU keeps running totals and running minima in
 `balance`, and each group keeps its daily tonnage in `group_day`, so reading a position costs
 the same at ten thousand rows as at ten million. Both tables are filled in one pass on build
-and updated in place when a new day arrives.
+and updated in place when a new day arrives, as is the current month's summary (`mm.history`).
 """
 
 import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
 
-from mm import upstream
+from mm import history, upstream
 from mm.records import Canonical, Flow
 
 WINDOW_DAYS = 28
@@ -38,7 +38,7 @@ CREATE TABLE group_day (grp TEXT, date TEXT, tons REAL, PRIMARY KEY (grp, date))
 CREATE TABLE assumption (key TEXT PRIMARY KEY, value REAL, basis TEXT);
 CREATE TABLE data_issue (text TEXT);
 CREATE TABLE event (id INTEGER PRIMARY KEY AUTOINCREMENT, recorded_at TEXT, actor TEXT, kind TEXT,
-                    payload TEXT, note TEXT);
+                    payload TEXT, note TEXT, model_date TEXT);
 CREATE INDEX event_kind ON event (kind);
 """
 
@@ -96,7 +96,7 @@ UNION ALL SELECT 'opening_backlog:' || sku, -backlog_low, :basis FROM balance
 def build(canonical: Canonical, path: Path | str) -> sqlite3.Connection:
     """Create the database at `path` from canonical records. Flows may be a generator."""
     db = sqlite3.connect(path)
-    db.executescript(BULK_LOAD + SCHEMA + upstream.SCHEMA)
+    db.executescript(BULK_LOAD + SCHEMA + upstream.SCHEMA + history.SCHEMA + history.UNIT_VALUE)
     db.executemany("INSERT INTO sku VALUES (:id, :source_column, :group, :subgroup, :ton_per_unit)", canonical.skus)
     db.executemany("INSERT INTO location VALUES (:sku, :plant, :storage)", canonical.locations)
     # Rows arrive in date order but are stored by SKU; staging them and loading sorted keeps the
@@ -117,6 +117,7 @@ def build(canonical: Canonical, path: Path | str) -> sqlite3.Connection:
     _refresh_assumptions(db)
     if canonical.upstream:
         upstream.load(db, canonical.upstream)
+    history.summarise_from(db)
     db.commit()
     db.executescript(DURABLE)
     return db
@@ -146,6 +147,7 @@ def append_day(db: sqlite3.Connection, date: str, flows: Iterable[Flow]) -> None
         db.execute("INSERT INTO group_day " + GROUP_TONS_ON, {"date": date})
         db.execute("UPDATE meta SET value = ? WHERE key = 'as_of'", (date,))
         _refresh_assumptions(db)
+        history.summarise(db, date[:7])
 
 
 def _refresh_assumptions(db: sqlite3.Connection) -> None:

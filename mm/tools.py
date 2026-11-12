@@ -61,8 +61,8 @@ TWIN_TOOLS = [
     _tool("list_events", "Decisions logged in the model, oldest first.", {"limit": INT}),
 ]
 
-# Beyond the eight tools the archived eval used: lookup by partial name, the simulation, and
-# read-only SQL for whatever the tools above do not cover.
+# Beyond the eight tools the archived eval used: lookup by partial name, the simulation, the
+# past, and read-only SQL for whatever the tools above do not cover.
 EXTRA_TOOLS = [
     _tool(
         "search",
@@ -75,6 +75,35 @@ EXTRA_TOOLS = [
         "The projection under uncertainty: recent days are replayed at random over many paths. Returns the "
         "chance of a shortfall and the largest extra order that stays in stock at the given service level.",
         {"sku": STR, "extra_units": NUM, "due_in_days": INT, "horizon_days": INT, "service_level": NUM},
+    ),
+    _tool(
+        "get_product_on",
+        "One SKU's position as it stood at the end of a past day (YYYY-MM-DD), in the same form as get_product.",
+        {"sku": STR, "date": STR},
+    ),
+    _tool(
+        "get_history",
+        "Month-by-month record, oldest first, of a product, material, supplier or the whole company "
+        "(kind='company', id=''). Includes the facts about it that changed and when, and material shortages.",
+        {"kind": {"type": "string", "enum": ["product", "material", "supplier", "company"]}, "id": STR, "months": INT},
+    ),
+    _tool(
+        "get_allocation",
+        "Where money sat at the end of a month (YYYY-MM, or '' for the latest): materials on hand and open "
+        "purchase orders by supplier, finished goods by product group.",
+        {"month": STR},
+    ),
+    _tool(
+        "get_changes",
+        "What changed on or after a date (YYYY-MM-DD): facts that stopped being true, with the value they "
+        "had and the days it held, plus data updates and logged decisions.",
+        {"since": STR},
+    ),
+    _tool(
+        "close_accepted_order",
+        "Close an accepted extra order so it stops counting in the backlog. outcome is 'booked' once the "
+        "order appears in the company's own sales orders, or 'cancelled'. order is the event id from list_events.",
+        {"order": INT, "outcome": {"type": "string", "enum": ["booked", "cancelled"]}, "note": STR},
     ),
     _tool(
         "run_sql",
@@ -180,6 +209,16 @@ class Workbench(TwinTools):
             )
         if name == "run_sql":
             return _query(self.ro, args["query"])
+        if name == "get_product_on":
+            return t.position(args["sku"], args["date"])
+        if name == "get_history":
+            return t.history(args["kind"], args["id"], args["months"] or 12)
+        if name == "get_allocation":
+            return t.allocation(args["month"] or None)
+        if name == "get_changes":
+            return t.changes(args["since"])
+        if name == "close_accepted_order":
+            return t.record("close_order", {k: args[k] for k in ("order", "outcome")}, self.actor, args["note"])
         if name == "get_material":
             return t.material(args["material"])
         if name == "get_supplier":
