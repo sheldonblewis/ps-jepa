@@ -6,3 +6,4 @@ __pycache__/
 *.egg-info/
 data/raw/bpi2019/
 data/raw/willems/
+.claude/

@@ -4,6 +4,7 @@
     python -m mm update exports/ twin.db     # apply whatever is new; safe to run on a schedule
     python -m mm show   twin.db              # what the twin holds
     python -m mm serve  twin.db              # tools for an MCP client
+    python -m mm ui     twin.db              # a dashboard at http://127.0.0.1:8321
 
 The layout of `exports/` is described in `mm/tables.py`.
 """
@@ -13,7 +14,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from mm import store, sync, tables
+from mm import dashboard, store, sync, tables
 from mm.twin import Twin
 
 
@@ -24,7 +25,7 @@ def main(argv: list[str] | None = None) -> None:
         command = commands.add_parser(name)
         command.add_argument("source", type=Path)
         command.add_argument("twin", type=Path)
-    for name in ("show", "serve"):
+    for name in ("show", "serve", "ui"):
         commands.add_parser(name).add_argument("twin", type=Path)
     args = parser.parse_args(argv)
 
@@ -45,6 +46,8 @@ def main(argv: list[str] | None = None) -> None:
         except ImportError:
             parser.error("serving needs the mcp package: pip install -e '.[serve]'")
         serve.main(args.twin)
+    elif args.command == "ui":
+        dashboard.main(args.twin)
     else:
         print(json.dumps(summary(Twin(args.twin)), indent=2))
 

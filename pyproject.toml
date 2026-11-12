@@ -15,6 +15,9 @@ mm = "mm.__main__:main"
 [tool.setuptools]
 packages = ["mm", "eval"]
 
+[tool.setuptools.package-data]
+mm = ["ui/*.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
