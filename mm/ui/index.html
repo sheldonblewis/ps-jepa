@@ -6,361 +6,323 @@
 <title>Manufacturer model</title>
 <style>
 :root {
-  color-scheme: light;
-  --page: #f4f3ef; --surface: #fcfcfb; --ink: #0b0b0b; --ink-2: #52514e; --ink-3: #8a8982;
-  --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11, 11, 11, .10); --wash: rgba(11, 11, 11, .04);
-  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a;
-  --good: #0ca30c; --warning: #fab219; --critical: #d03b3b;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --page: #111110; --surface: #1a1a19; --ink: #f0efec; --ink-2: #c3c2b7; --ink-3: #8a8982;
-    --grid: #2c2c2a; --axis: #383835; --border: rgba(255, 255, 255, .10); --wash: rgba(255, 255, 255, .05);
-    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
-  }
+  color-scheme: dark;
+  --page: #07090d; --ink: #e9edf3; --ink-2: #9aa5b5; --ink-3: #5d6878; --line: rgba(255, 255, 255, .09);
+  --order: #d95926; --material: #3987e5; --goods: #199e70; --alert: #e66767;
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, sans-serif; }
-main { max-width: 1180px; margin: 0 auto; padding: 24px 16px 64px; }
-header h1 { margin: 0; font-size: 20px; font-weight: 650; }
-header p { margin: 2px 0 0; color: var(--ink-2); }
-h2 { margin: 0 0 2px; font-size: 15px; font-weight: 650; }
-.sub { margin: 0 0 12px; color: var(--ink-2); font-size: 13px; }
-.grid { display: grid; gap: 12px; margin-top: 12px; }
-.grid > * { min-width: 0; }
-.tiles { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
-.two { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
-.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; min-width: 0; }
-.tile b { display: block; font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.tile span { color: var(--ink-2); font-size: 13px; }
-.tile small { display: block; color: var(--ink-3); }
-.legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 0 0 8px; color: var(--ink-2); font-size: 13px; }
-.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
-svg { display: block; width: 100%; height: auto; overflow: visible; }
-svg text { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
-.scroll { overflow: auto; max-height: 420px; }
-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-th { position: sticky; top: 0; background: var(--surface); text-align: left; font-weight: 600; color: var(--ink-2);
-     font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--axis); white-space: nowrap; }
-td { padding: 6px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
-td.n, th.n { text-align: right; }
-tr.pick { cursor: pointer; }
-tr.pick:hover td, tr.on td { background: var(--wash); }
-.flag { display: inline-block; padding: 0 6px; border-radius: 9px; font-size: 12px; border: 1px solid var(--border); }
-.flag::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; }
-.flag.bad::before { background: var(--critical); } .flag.warn::before { background: var(--warning); }
-.flag.ok::before { background: var(--good); }
-.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 12px; color: var(--ink-2); }
-select, input, button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--axis);
-                        border-radius: 6px; padding: 4px 8px; }
-input[type=range] { padding: 0; }
-button { cursor: pointer; }
-dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0 0 14px; }
-dt { color: var(--ink-2); font-size: 12px; } dd { margin: 0; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
-ul.log { list-style: none; margin: 0; padding: 0; }
-ul.log li { padding: 6px 0; border-bottom: 1px solid var(--grid); }
-ul.log time { color: var(--ink-3); margin-right: 8px; font-variant-numeric: tabular-nums; }
-#tip { position: fixed; pointer-events: none; display: none; background: var(--surface); border: 1px solid var(--border);
-       border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0, 0, 0, .15); z-index: 5; }
-#tip b { display: block; margin-bottom: 2px; }
-.empty { color: var(--ink-3); }
+html, body { height: 100%; }
+body {
+  margin: 0; overflow: hidden; color: var(--ink); font: 13px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  background:
+    radial-gradient(1100px 620px at 50% 38%, rgba(57, 135, 229, .10), transparent 70%),
+    linear-gradient(rgba(255, 255, 255, .025) 1px, transparent 1px) 0 0 / 100% 44px,
+    linear-gradient(90deg, rgba(255, 255, 255, .025) 1px, transparent 1px) 0 0 / 44px 100%,
+    var(--page);
+}
+svg { position: fixed; inset: 0; width: 100%; height: 100%; }
+.label { fill: var(--ink-2); font-size: 10.5px; letter-spacing: .04em; pointer-events: none; }
+.node { cursor: pointer; transition: opacity .2s; }
+.ribbon { transition: opacity .2s; mix-blend-mode: screen; pointer-events: none; }
+.to-material { fill: url(#to-material); opacity: .5; }
+.to-product { fill: url(#to-product); opacity: .3; }
+.stream { fill: none; stroke: #cfe4ff; stroke-width: 1; stroke-linecap: round; stroke-dasharray: 1 22; opacity: .5;
+          pointer-events: none; animation: flow 2.4s linear infinite; transition: opacity .2s; }
+@keyframes flow { to { stroke-dashoffset: -46; } }
+@media (prefers-reduced-motion: reduce) { .stream { animation: none; } }
+.supplier { fill: var(--material); } .on-order { fill: var(--order); }
+.material { fill: var(--material); } .product { fill: var(--goods); }
+.low { fill: var(--alert); }
+.focus .node, .focus .label { opacity: .16; }
+.focus .ribbon, .focus .stream { opacity: .03; }
+.focus .stream.lit { opacity: .95; stroke-width: 1.6; }
+.focus .node.lit, .focus .label.lit { opacity: 1; }
+.focus .ribbon.lit { opacity: .85; }
+.hit { fill: var(--alert) !important; animation: pulse 1.1s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+
+.head { position: fixed; top: 18px; left: 0; right: 0; display: grid; grid-template-columns: 1fr 1fr 1fr; pointer-events: none; }
+.head div { text-align: center; }
+.head small { display: block; color: var(--ink-3); letter-spacing: .18em; font-size: 10px; text-transform: uppercase; }
+.head b { font-size: 26px; font-weight: 500; letter-spacing: .02em; font-variant-numeric: tabular-nums; }
+.head i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; vertical-align: 5px; }
+.title { position: fixed; left: 20px; bottom: 74px; color: var(--ink-3); font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; max-width: 30vw; }
+.title b { display: block; color: var(--ink); font-size: 34px; font-weight: 400; letter-spacing: .04em; }
+.panel {
+  position: fixed; right: 20px; bottom: 74px; width: 290px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px;
+  background: rgba(13, 17, 24, .78); backdrop-filter: blur(10px);
+}
+.panel small { color: var(--ink-3); letter-spacing: .16em; font-size: 10px; text-transform: uppercase; }
+.panel h2 { margin: 2px 0 10px; font-size: 15px; font-weight: 500; word-break: break-all; }
+.panel dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 0; }
+.panel dt { color: var(--ink-2); } .panel dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.panel .what-if { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.panel input[type=range] { width: 100%; accent-color: var(--alert); }
+.panel p { margin: 6px 0 0; color: var(--ink-2); }
+.panel .alert { color: var(--alert); }
+.time { position: fixed; left: 20px; right: 20px; bottom: 18px; display: flex; align-items: center; gap: 14px; }
+.time button { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: rgba(13, 17, 24, .78); color: var(--ink); font: inherit; cursor: pointer; }
+.time input { flex: 1; accent-color: var(--material); }
+.time a { color: var(--ink-3); text-decoration: none; letter-spacing: .12em; font-size: 10.5px; text-transform: uppercase; }
+.time a:hover { color: var(--ink); }
+@media (max-width: 720px) { .panel { left: 20px; right: 20px; width: auto; } .title { display: none; } .head b { font-size: 17px; } }
 </style>
 </head>
 <body>
-<main>
-  <header><h1>Manufacturer model</h1><p id="source"></p></header>
-  <div class="grid tiles" id="tiles"></div>
-
-  <div class="grid two" id="money">
-    <section class="card">
-      <h2>Money tied up, by month</h2>
-      <p class="sub">At cost, at each month end.</p>
-      <div class="legend" id="capital-legend"></div>
-      <div id="capital"></div>
-    </section>
-    <section class="card">
-      <h2>Where it sits</h2>
-      <div class="controls"><label for="month">Month end</label><select id="month"></select></div>
-      <div class="legend" id="allocation-legend"></div>
-      <div id="allocation"></div>
-    </section>
-  </div>
-
-  <div class="grid two">
-    <section class="card">
-      <h2>Products, lowest cover first</h2>
-      <p class="sub" id="product-note"></p>
-      <div class="scroll"><table id="products"></table></div>
-    </section>
-    <section class="card" id="supplier-card">
-      <h2>Suppliers</h2>
-      <p class="sub">Delivery record over the whole history. Select one to test a delay.</p>
-      <div class="scroll"><table id="suppliers"></table></div>
-    </section>
-  </div>
-
-  <section class="card grid" id="detail" hidden></section>
-
-  <div class="grid two">
-    <section class="card">
-      <h2>Share of deliveries late, by month</h2>
-      <p class="sub">Purchase orders received after their promised date.</p>
-      <div id="late"></div>
-    </section>
-    <section class="card">
-      <h2>Material shortages</h2>
-      <p class="sub">Spells with less than a day's use on hand, most recent first.</p>
-      <div class="scroll"><table id="shortages"></table></div>
-    </section>
-  </div>
-
-  <section class="card grid">
-    <h2>What changed</h2>
-    <p class="sub">Facts that stopped being true, data updates and logged decisions, most recent first.</p>
-    <ul class="log" id="changes"></ul>
-  </section>
-</main>
-<div id="tip"></div>
+<svg id="map" role="img" aria-label="Where the company's money sits: with suppliers, in materials, in finished goods"></svg>
+<div class="head">
+  <div><small><i style="background:var(--order)"></i>On order</small><b id="total-order"></b></div>
+  <div><small><i style="background:var(--material)"></i>Materials on hand</small><b id="total-material"></b></div>
+  <div><small><i style="background:var(--goods)"></i>Finished goods</small><b id="total-goods"></b></div>
+</div>
+<div class="title"><b id="month-name"></b><span id="source"></span></div>
+<div class="panel" id="panel"></div>
+<div class="time">
+  <button id="play" aria-label="Play through the months">▶</button>
+  <input type="range" id="scrub" min="0" value="0" aria-label="Month">
+  <a href="/tables">Tables</a>
+</div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const get = (path) => fetch(path).then((r) => r.json());
-const money = (v) => v == null ? "–" : Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(2) + "M" : Math.abs(v) >= 1e4 ? Math.round(v / 1e3) + "K" : Math.round(v).toLocaleString();
-const units = (v) => v == null ? "–" : Math.round(v).toLocaleString();
-const pct = (v) => v == null ? "–" : Math.round(v * 100) + "%";
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-const SERIES = ["var(--series-1)", "var(--series-2)", "var(--series-3)"];
+const money = (v) => Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(2) + "M" : Math.abs(v) >= 1e3 ? Math.round(v / 1e3) + "K" : Math.round(v).toString();
+const sum = (xs) => xs.reduce((a, b) => a + b, 0);
+const NS = "http://www.w3.org/2000/svg";
+const make = (tag, cls, parent = $("map")) => { const n = document.createElementNS(NS, tag); n.setAttribute("class", cls); parent.appendChild(n); return n; };
+const DEFS = `<defs>
+  <linearGradient id="to-material"><stop offset="0" stop-color="#3987e5" stop-opacity=".55"/><stop offset="1" stop-color="#3987e5" stop-opacity=".2"/></linearGradient>
+  <linearGradient id="to-product"><stop offset="0" stop-color="#3987e5" stop-opacity=".5"/><stop offset="1" stop-color="#199e70" stop-opacity=".75"/></linearGradient>
+  <filter id="glow" x="-300%" width="700%" y="-5%" height="110%"><feGaussianBlur stdDeviation="5" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+</defs>`;
+const KEYS = ["on_order", "material_value", "product_value", "product_output"];
 
-function tip(event, html) {
-  const box = $("tip");
-  if (!html) { box.style.display = "none"; return; }
-  box.innerHTML = html;
-  box.style.display = "block";
-  const wide = box.offsetWidth;
-  box.style.left = Math.min(event.clientX + 14, innerWidth - wide - 8) + "px";
-  box.style.top = event.clientY + 14 + "px";
-}
-function hover(node, html) {
-  node.addEventListener("mousemove", (e) => tip(e, html));
-  node.addEventListener("mouseleave", () => tip());
-}
-function legend(id, names) {
-  $(id).innerHTML = names.map((n, i) => `<span><i style="background:${SERIES[i]}"></i>${esc(n)}</span>`).join("");
-}
-function svg(tag, attrs, parent) {
-  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
-  if (parent) parent.appendChild(node);
-  return node;
-}
-function ticks(top) {
-  const step = Math.pow(10, Math.floor(Math.log10(top || 1)));
-  const nice = [1, 2, 5, 10].map((m) => m * step).find((s) => top / s <= 4) || step * 10;
-  return Array.from({length: Math.floor(top / nice) + 1}, (_, i) => i * nice);
-}
-// Shared frame: gridlines, y ticks, and a sparse set of x labels.
-function frame(host, labels, top, format, height = 220) {
-  host.innerHTML = "";
-  const W = 560, left = 44, right = 12, bottom = 22, topPad = 8;
-  const root = svg("svg", {viewBox: `0 0 ${W} ${height}`, role: "img"}, host);
-  const y = (v) => topPad + (height - topPad - bottom) * (1 - v / (top || 1));
-  const band = (W - left - right) / labels.length;
-  const x = (i) => left + band * (i + 0.5);
-  for (const t of ticks(top)) {
-    svg("line", {x1: left, x2: W - right, y1: y(t), y2: y(t), stroke: t ? "var(--grid)" : "var(--axis)"}, root);
-    svg("text", {x: left - 6, y: y(t) + 4, "text-anchor": "end"}, root).textContent = format(t);
-  }
-  const every = Math.ceil(labels.length / 8);
-  labels.forEach((label, i) => {
-    if (i % every === 0) svg("text", {x: x(i), y: height - 6, "text-anchor": "middle"}, root).textContent = label;
-  });
-  return {root, x, y, band, height, bottom};
-}
-// Stacked columns: one column per label, one segment per series, a surface gap between segments.
-function columns(host, labels, series, names, format) {
-  const totals = labels.map((_, i) => series.reduce((sum, s) => sum + s[i], 0));
-  const f = frame(host, labels, Math.max(...totals) * 1.05, format);
-  const wide = Math.min(24, f.band * 0.7);
-  labels.forEach((label, i) => {
-    let base = 0;
-    const group = svg("g", {}, f.root);
-    series.forEach((s, k) => {
-      const y0 = f.y(base), y1 = f.y(base + s[i]);
-      if (y0 - y1 > 2) svg("rect", {x: f.x(i) - wide / 2, y: y1 + 1, width: wide, height: y0 - y1 - 2, rx: k === series.length - 1 ? 3 : 0, fill: SERIES[k]}, group);
-      base += s[i];
-    });
-    const hit = svg("rect", {x: f.x(i) - f.band / 2, y: 0, width: f.band, height: f.height - f.bottom, fill: "transparent"}, group);
-    hover(hit, `<b>${label}</b>` + names.map((n, k) => `${esc(n)}: ${format(series[k][i])}`).join("<br>") + `<br>Total: ${format(totals[i])}`);
-  });
-}
-// One line with a wash under it, an end label, and a hover point per label.
-function line(host, labels, values, format, height) {
-  const f = frame(host, labels, Math.max(...values, 0) * 1.1 || 1, format, height);
-  const points = values.map((v, i) => [f.x(i), f.y(Math.max(v, 0))]);
-  const path = points.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
-  svg("path", {d: `${path} L${points.at(-1)[0]} ${f.y(0)} L${points[0][0]} ${f.y(0)} Z`, fill: SERIES[0], opacity: 0.1}, f.root);
-  svg("path", {d: path, fill: "none", stroke: SERIES[0], "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"}, f.root);
-  const [ex, ey] = points.at(-1);
-  svg("circle", {cx: ex, cy: ey, r: 4, fill: SERIES[0], stroke: "var(--surface)", "stroke-width": 2}, f.root);
-  svg("text", {x: ex - 8, y: ey - 9, "text-anchor": "end", style: "fill:var(--ink);font-weight:600"}, f.root).textContent = format(values.at(-1));
-  labels.forEach((label, i) => {
-    const hit = svg("rect", {x: f.x(i) - f.band / 2, y: 0, width: f.band, height: f.height - f.bottom, fill: "transparent"}, f.root);
-    hover(hit, `<b>${label}</b>${format(values[i])}`);
-  });
-}
-// Horizontal stacked bars, one row per name.
-function bars(host, rows, names, format) {
-  host.innerHTML = "";
-  if (!rows.length) { host.innerHTML = '<p class="empty">Nothing recorded.</p>'; return; }
-  const W = 560, left = 120, right = 56, rowHigh = 26;
-  const top = Math.max(...rows.map((r) => r.values.reduce((a, b) => a + b, 0))) || 1;
-  const root = svg("svg", {viewBox: `0 0 ${W} ${rows.length * rowHigh + 4}`, role: "img"}, host);
-  rows.forEach((row, i) => {
-    const mid = i * rowHigh + rowHigh / 2;
-    svg("text", {x: left - 8, y: mid + 4, "text-anchor": "end"}, root).textContent = row.name;
-    let at = left;
-    const total = row.values.reduce((a, b) => a + b, 0);
-    row.values.forEach((v, k) => {
-      const wide = (W - left - right) * v / top;
-      if (wide > 2) svg("rect", {x: at + 1, y: mid - 7, width: wide - 2, height: 14, rx: k === row.values.length - 1 ? 3 : 0, fill: SERIES[k]}, root);
-      at += wide;
-    });
-    svg("text", {x: at + 6, y: mid + 4, style: "fill:var(--ink)"}, root).textContent = format(total);
-    const hit = svg("rect", {x: 0, y: i * rowHigh, width: W, height: rowHigh, fill: "transparent"}, root);
-    hover(hit, `<b>${esc(row.name)}</b>` + names.map((n, k) => `${esc(n)}: ${format(row.values[k])}`).join("<br>"));
-  });
-}
-function table(id, heads, rows, pick) {
-  const head = "<tr>" + heads.map(([name, right]) => `<th class="${right ? "n" : ""}">${name}</th>`).join("") + "</tr>";
-  const body = rows.map((cells, i) => `<tr class="${pick ? "pick" : ""}" data-i="${i}">` +
-    cells.map((c, k) => `<td class="${heads[k][1] ? "n" : ""}">${c}</td>`).join("") + "</tr>").join("");
-  $(id).innerHTML = rows.length ? head + body : '<tr><td class="empty">Nothing recorded.</td></tr>';
-  if (pick) $(id).querySelectorAll("tr.pick").forEach((tr) => tr.addEventListener("click", () => {
-    document.querySelectorAll("tr.on").forEach((t) => t.classList.remove("on"));
-    tr.classList.add("on");
-    pick(+tr.dataset.i);
+let data, order, scale, shown, month = 0, pinned = null, hovered = null, timer = null, delayed = null;
+const nodes = {supplier: [], onOrder: [], material: [], product: []}, labels = {supplier: [], product: []};
+let toMaterial = [], toProduct = [], streams = [];
+
+// Fixed order, taken from the latest month, so shapes grow and shrink in place as time moves.
+function arrange() {
+  const last = data.by_month[data.months.at(-1)];
+  const held = data.suppliers.map((_, s) => last.on_order[s] + sum(last.material_value.filter((_, i) => last.material_supplier[i] === s)));
+  const bySize = (values) => values.map((_, i) => i).sort((a, b) => values[b] - values[a]);
+  const suppliers = bySize(held), rank = new Map(suppliers.map((s, k) => [s, k]));
+  const materials = bySize(last.material_value).sort((a, b) => rank.get(last.material_supplier[a]) - rank.get(last.material_supplier[b]));
+  order = {suppliers, materials, products: bySize(last.product_value)};
+  const tallest = Math.max(...data.months.map((m) => {
+    const d = data.by_month[m];
+    return Math.max(sum(d.on_order) + sum(d.material_value), sum(d.product_value));
   }));
-}
-function cover(days) {
-  if (days == null) return '<span class="flag ok">no demand</span>';
-  const kind = days < 7 ? "bad" : days < 14 ? "warn" : "ok";
-  return `<span class="flag ${kind}">${days.toFixed(1)} days</span>`;
-}
-function facts(pairs) {
-  return "<dl>" + pairs.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("") + "</dl>";
-}
-function changeLine(c) {
-  const what = c.kind === "requirement" ? `Recipe ${esc(c.id.replace("|", " uses "))}` : `${esc(c.kind)} ${esc(c.id)}`;
-  return `<li><time>${c.until}</time>${what}: ${esc(c.field)} was <b>${esc(c.was)}</b> from ${c.from} to ${c.until}</li>`;
+  scale = () => (innerHeight - 250 - Math.max(order.materials.length * 0.6 + order.suppliers.length * 3, order.suppliers.length * 5)) / tallest;
 }
 
-async function showProduct(sku, on = "") {
-  const d = await get(`/api/product?id=${encodeURIComponent(sku)}&on=${on}`);
-  if (d.error) return;
-  const p = d.position, months = d.history.months, box = $("detail");
-  box.hidden = false;
-  box.innerHTML = `<div><h2>${esc(sku)}</h2><p class="sub">Position at the end of ${p.as_of}.</p>
-    <div class="controls"><label for="on">As of</label><input type="date" id="on" value="${p.as_of}" min="${state.from}" max="${state.through}">
-    <button id="today">Today</button></div>` +
-    facts([["Available", units(p.available_units)], ["In stock", units(p.factory_stock_units + p.storage_stock_units)],
-           ["Backlog", units(p.open_backlog_units)], ["Demand / day", p.avg_daily_demand_units], ["Output / day", p.avg_daily_production_units],
-           ["Cover", p.days_of_cover == null ? "–" : p.days_of_cover + " days"]]) + `</div>
-    <div class="grid two"><div><h2>Available units at month end</h2><div id="p-history"></div></div>
-    <div><h2>Next 30 days from today, if recent rates continue</h2><div id="p-projection"></div></div></div>
-    <div><h2>Materials it uses, as of today</h2><div class="scroll"><table id="p-materials"></table></div></div>
-    <div><h2>What changed for this product</h2><ul class="log">${d.history.changes.map(changeLine).join("") || '<li class="empty">Nothing has changed.</li>'}</ul></div>`;
-  line($("p-history"), months.map((m) => m.month), months.map((m) => m.available_end_units), units, 180);
-  line($("p-projection"), d.projection.daily_available_units.map((_, i) => "day " + (i + 1)), d.projection.daily_available_units, units, 180);
-  table("p-materials", [["Material"], ["Supplier"], ["On hand", 1], ["Use / day", 1], ["Cover"], ["Open orders", 1]],
-    d.materials.map((m) => [esc(m.material), esc(m.supplier), units(m.on_hand_units), m.planned_daily_use_units, cover(m.days_of_cover), m.open_orders.length]));
-  $("on").addEventListener("change", (e) => showProduct(sku, e.target.value));
-  $("today").addEventListener("click", () => showProduct(sku));
-  if (!on) box.scrollIntoView({behavior: "smooth", block: "start"});
-}
-
-async function showSupplier(id, delay = 0) {
-  const d = await get(`/api/supplier?id=${encodeURIComponent(id)}&delay=${delay}`);
-  if (d.error) return;
-  const s = d.supplier, months = d.history.months, box = $("detail");
-  box.hidden = false;
-  box.innerHTML = `<div><h2>${esc(id)}</h2><p class="sub">${esc(s.spend_area || "Supplier")}</p>` +
-    facts([["Deliveries", units(s.orders_received)], ["Late", pct(s.share_late)], ["Days late when late", s.avg_days_late_when_late ?? "–"],
-           ["Open orders", s.open_orders], ["Overdue now", s.overdue_orders], ["Materials supplied", s.materials.length]]) + `</div>
-    <div class="grid two"><div><h2>Share of deliveries late, by month</h2><div id="s-history"></div></div>
-    <div><h2>If everything from this supplier arrives late</h2>
-      <div class="controls"><label for="delay">Delay</label><input type="range" id="delay" min="0" max="45" value="${delay}">
-      <b id="delay-days">${delay} days</b></div><div id="s-delay"></div></div></div>
-    <div><h2>What it supplies</h2><div class="scroll"><table id="s-materials"></table></div></div>`;
-  line($("s-history"), months.map((m) => m.month), months.map((m) => m.orders_received ? m.orders_late / m.orders_received : 0), pct, 180);
-  table("s-materials", [["Material"], ["On hand", 1], ["Use / day", 1], ["Cover"], ["Products using it", 1]],
-    s.materials.map((m) => [esc(m.material), units(m.on_hand_units), m.planned_daily_use_units, cover(m.days_of_cover), m.used_by.length]));
-  const out = $("s-delay");
-  if (!d.delay) out.innerHTML = '<p class="empty">Move the slider to see which materials run out and which products fall short.</p>';
-  else {
-    const short = d.delay.products_affected.filter((p) => p.first_shortfall_day !== p.without_delay);
-    out.innerHTML = `<p class="sub">${d.delay.materials_running_out.length} material(s) run out, ${d.delay.products_affected.length} product(s) lose output,
-      ${short.length} fall short sooner, within ${d.delay.horizon_days} days.</p><div class="scroll" style="max-height:240px"><table id="s-affected"></table></div>`;
-    table("s-affected", [["Product"], ["Output lost", 1], ["Short on day", 1], ["Without the delay", 1]],
-      d.delay.products_affected.map((p) => [esc(p.sku), units(p.output_lost_units), p.first_shortfall_day ?? "–", p.without_delay ?? "–"]));
+function build() {
+  $("map").innerHTML = DEFS;
+  toMaterial = data.materials.map(() => make("path", "ribbon to-material"));
+  toProduct = data.recipe.map(() => make("path", "ribbon to-product"));
+  streams = data.materials.map((_, i) => { const line = make("path", "stream"); line.style.animationDelay = -(i % 12) * 0.2 + "s"; return line; });
+  const glowing = make("g", "");
+  glowing.setAttribute("filter", "url(#glow)");
+  for (const [kind, cls, list] of [["supplier", "supplier", data.suppliers], ["onOrder", "on-order", data.suppliers], ["material", "material", data.materials], ["product", "product", data.products]]) {
+    nodes[kind] = list.map((_, i) => {
+      const rect = make("rect", `node ${cls}`, glowing);
+      rect.setAttribute("rx", 1.5);
+      const what = kind === "onOrder" ? "supplier" : kind;
+      rect.addEventListener("mouseenter", () => { hovered = [what, i]; focus(); });
+      rect.addEventListener("mouseleave", () => { hovered = null; focus(); });
+      rect.addEventListener("click", (e) => { e.stopPropagation(); pin(what, i); });
+      return rect;
+    });
   }
-  $("delay").addEventListener("input", (e) => { $("delay-days").textContent = e.target.value + " days"; });
-  $("delay").addEventListener("change", (e) => showSupplier(id, +e.target.value));
-  if (!delay) box.scrollIntoView({behavior: "smooth", block: "start"});
+  labels.supplier = data.suppliers.map((name) => { const t = make("text", "label"); t.textContent = name; t.setAttribute("text-anchor", "end"); return t; });
+  labels.product = data.products.map((name) => { const t = make("text", "label"); t.textContent = name; return t; });
 }
 
-async function showAllocation(month) {
-  const a = await get(`/api/allocation?month=${month}`);
-  const rows = a.by_supplier.slice(0, 8).map((s) => ({name: s.supplier, values: [s.materials_on_hand, s.open_purchase_orders]}));
-  legend("allocation-legend", ["Materials on hand", "Open purchase orders"]);
-  bars($("allocation"), rows, ["Materials on hand", "Open purchase orders"], money);
+function ribbon(x0, top0, bottom0, x1, top1, bottom1) {
+  const mid = (x0 + x1) / 2;
+  return `M${x0} ${top0}C${mid} ${top0} ${mid} ${top1} ${x1} ${top1}L${x1} ${bottom1}C${mid} ${bottom1} ${mid} ${bottom0} ${x0} ${bottom0}Z`;
+}
+function place(rect, x, y, wide, high) {
+  rect.setAttribute("x", x); rect.setAttribute("y", y); rect.setAttribute("width", wide); rect.setAttribute("height", Math.max(high, 0.5));
 }
 
-const state = {};
-async function start() {
-  const o = await get("/api/overview");
-  Object.assign(state, {from: o.from, through: o.through});
-  $("source").textContent = `${o.source}. Recorded ${o.from} to ${o.through}.`;
-  const last = o.months.at(-1), low = o.products.filter((p) => p.days_of_cover != null && p.days_of_cover < 7).length;
-  const tiles = [[o.product_count, "products", `${low} under 7 days of cover`]];
-  if (o.capital) {
-    const overdue = o.suppliers.reduce((sum, s) => sum + s.overdue_orders, 0);
-    tiles.push([money(o.capital.materials_on_hand), "in materials", "at cost"], [money(o.capital.finished_goods), "in finished goods", "at cost"],
-               [money(o.capital.open_purchase_orders), "on order", `${overdue} orders overdue`],
-               [pct(last.orders_received ? last.orders_late / last.orders_received : null), "of deliveries late", `in ${last.month}`]);
+// Draw one state: `v` holds the (possibly in-between) money values, `d` the month whose links apply.
+function draw(v, d) {
+  const W = innerWidth, k = scale(), floor = innerHeight - 150;
+  // Each column is centred in the space between the headline and the controls.
+  const tall = {
+    supplier: (sum(v.on_order) + sum(v.material_value)) * k + (order.suppliers.length - 1) * 5,
+    material: sum(v.material_value) * k + order.materials.length * 0.6 + new Set(d.material_supplier).size * 3,
+    product: sum(v.product_value) * k + (order.products.length - 1) * 5,
+  };
+  const top = Object.fromEntries(Object.entries(tall).map(([column, high]) => [column, 96 + Math.max(0, (floor - 96 - high) / 2)]));
+  const x = {supplier: Math.max(150, W * 0.17), material: W * 0.5 - 5, product: Math.min(W - 164, W * 0.83)};
+  const wide = {supplier: 14, material: 10, product: 14};
+
+  const materialSpan = [], inSupplier = data.suppliers.map(() => []);
+  order.materials.forEach((i) => { if (d.material_supplier[i] >= 0) inSupplier[d.material_supplier[i]].push(i); });
+
+  let y = top.supplier;
+  const sourceSpan = [];
+  for (const s of order.suppliers) {
+    const start = y;
+    for (const i of inSupplier[s]) { sourceSpan[i] = [y, y + v.material_value[i] * k]; y += v.material_value[i] * k; }
+    place(nodes.supplier[s], x.supplier, start, wide.supplier, y - start);
+    place(nodes.onOrder[s], x.supplier, y, wide.supplier, v.on_order[s] * k);
+    y += v.on_order[s] * k;
+    const high = y - start;
+    labels.supplier[s].setAttribute("x", x.supplier - 8);
+    labels.supplier[s].setAttribute("y", start + high / 2 + 3.5);
+    labels.supplier[s].style.display = high >= 11 ? "" : "none";
+    y += 5;
   }
-  $("tiles").innerHTML = tiles.map(([v, label, note]) => `<div class="card tile"><b>${v}</b><span>${label}</span><small>${note}</small></div>`).join("");
+  y = top.material;
+  let group = null;
+  for (const i of order.materials) {
+    if (group !== null && d.material_supplier[i] !== group) y += 3;
+    group = d.material_supplier[i];
+    const high = v.material_value[i] * k;
+    materialSpan[i] = [y, y + high];
+    place(nodes.material[i], x.material, y, wide.material, high);
+    nodes.material[i].classList.toggle("low", d.material_low_days[i] > 0);
+    const from = sourceSpan[i], x0 = x.supplier + wide.supplier, mid = (x0 + x.material) / 2;
+    toMaterial[i].setAttribute("d", from ? ribbon(x0, from[0], from[1], x.material, y, y + high) : "");
+    const a = from ? (from[0] + from[1]) / 2 : 0, b = y + high / 2;
+    streams[i].setAttribute("d", from && high > 0.4 ? `M${x0} ${a}C${mid} ${a} ${mid} ${b} ${x.material} ${b}` : "");
+    y += high + 0.6;
+  }
+  const productSpan = [];
+  y = top.product;
+  for (const p of order.products) {
+    const high = v.product_value[p] * k;
+    productSpan[p] = [y, y + high];
+    place(nodes.product[p], x.product, y, wide.product, high);
+    labels.product[p].setAttribute("x", x.product + wide.product + 8);
+    labels.product[p].setAttribute("y", y + high / 2 + 3.5);
+    labels.product[p].style.display = high >= 11 ? "" : "none";
+    y += high + 5;
+  }
+  // A material's ribbon leaves in proportion to what each product used, and lands in proportion to its cost in the product.
+  const leaving = data.materials.map(() => 0), landing = data.products.map(() => 0);
+  const used = data.recipe.map(([p, i, qty]) => qty * (v.product_output[p] + 1e-9)), worth = data.recipe.map(([p, i, qty]) => qty * d.material_cost[i] + 1e-9);
+  data.recipe.forEach(([p, i], e) => { leaving[i] += used[e]; landing[p] += worth[e]; });
+  const left = materialSpan.map((span) => span && span[0]), right = productSpan.map((span) => span && span[0]);
+  data.recipe.forEach(([p, i], e) => {
+    const out = (materialSpan[i][1] - materialSpan[i][0]) * used[e] / leaving[i], into = (productSpan[p][1] - productSpan[p][0]) * worth[e] / landing[p];
+    toProduct[e].setAttribute("d", ribbon(x.material + wide.material, left[i], left[i] + out, x.product, right[p], right[p] + into));
+    left[i] += out; right[p] += into;
+  });
+  $("total-order").textContent = money(sum(v.on_order));
+  $("total-material").textContent = money(sum(v.material_value));
+  $("total-goods").textContent = money(sum(v.product_value));
+}
 
-  const labels = o.months.map((m) => m.month);
-  if (o.capital) {
-    const names = ["Materials on hand", "Finished goods", "Open purchase orders"];
-    legend("capital-legend", names);
-    columns($("capital"), labels, [o.months.map((m) => m.materials_on_hand), o.months.map((m) => m.finished_goods), o.months.map((m) => m.open_purchase_orders)], names, money);
-    line($("late"), labels, o.months.map((m) => m.orders_received ? m.orders_late / m.orders_received : 0), pct);
-    $("month").innerHTML = labels.slice().reverse().map((m) => `<option>${m}</option>`).join("");
-    $("month").addEventListener("change", (e) => showAllocation(e.target.value));
-    showAllocation(labels.at(-1));
+function show(index, instant) {
+  month = index;
+  const d = data.by_month[data.months[index]], from = shown, began = performance.now();
+  $("scrub").value = index;
+  $("month-name").textContent = new Date(data.months[index] + "-15").toLocaleString("en", {month: "short", year: "numeric"});
+  cancelAnimationFrame(show.frame);
+  const step = (now) => {
+    const t = instant || !from ? 1 : Math.min(1, (now - began) / 420), ease = t * t * (3 - 2 * t);
+    shown = Object.fromEntries(KEYS.map((key) => [key, d[key].map((to, i) => from ? from[key][i] + (to - from[key][i]) * ease : to)]));
+    draw(shown, d);
+    if (t < 1) show.frame = requestAnimationFrame(step);
+  };
+  step(began);
+  focus();
+  describe();
+}
+
+// Everything connected to a node: a supplier's materials and the products they go into, and so on.
+function connected([kind, id]) {
+  const d = data.by_month[data.months[month]];
+  let materials;
+  if (kind === "supplier") materials = data.materials.map((_, i) => i).filter((i) => d.material_supplier[i] === id);
+  else if (kind === "material") materials = [id];
+  else materials = data.recipe.filter(([p]) => p === id).map(([, i]) => i);
+  const inMaterials = new Set(materials);
+  const products = kind === "product" ? new Set([id]) : new Set(data.recipe.filter(([, i]) => inMaterials.has(i)).map(([p]) => p));
+  const suppliers = kind === "supplier" ? new Set([id]) : new Set(materials.map((i) => d.material_supplier[i]));
+  return {suppliers, materials: inMaterials, products, kind, id};
+}
+function focus() {
+  const target = hovered || pinned, map = $("map");
+  map.classList.toggle("focus", !!target);
+  document.querySelectorAll(".lit").forEach((n) => n.classList.remove("lit"));
+  if (!target) return;
+  const c = connected(target), lit = (n) => n.classList.add("lit");
+  c.suppliers.forEach((s) => { if (s >= 0) { lit(nodes.supplier[s]); lit(nodes.onOrder[s]); lit(labels.supplier[s]); } });
+  c.materials.forEach((i) => { lit(nodes.material[i]); lit(toMaterial[i]); lit(streams[i]); });
+  c.products.forEach((p) => { lit(nodes.product[p]); lit(labels.product[p]); });
+  data.recipe.forEach(([p, i], e) => { if (c.materials.has(i) && (c.kind !== "product" || p === c.id)) lit(toProduct[e]); });
+}
+
+function rows(pairs) { return "<dl>" + pairs.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("") + "</dl>"; }
+function describe() {
+  const target = pinned || hovered, d = data.by_month[data.months[month]], panel = $("panel");
+  if (!target) {
+    const total = sum(d.on_order) + sum(d.material_value) + sum(d.product_value), low = d.material_low_days.filter((n) => n > 0).length;
+    panel.innerHTML = `<small>Money tied up</small><h2>${money(total)}</h2>` + rows([["Suppliers", data.suppliers.length], ["Materials", data.materials.length],
+      ["Products", data.products.length], ["Materials that ran short", low]]) + "<p>Hover to trace a path. Click a supplier to test a delay.</p>";
+    return;
+  }
+  const [kind, id] = target, c = connected(target);
+  if (kind === "supplier") {
+    const held = sum([...c.materials].map((i) => d.material_value[i]));
+    panel.innerHTML = `<small>Supplier</small><h2>${data.suppliers[id]}</h2>` + rows([["Materials on hand", money(held)], ["On order", money(d.on_order[id])],
+      ["Materials supplied", c.materials.size], ["Products that depend on it", c.products.size]]) +
+      (pinned ? `<div class="what-if"><small>If everything it delivers is late by</small><input type="range" id="delay" min="0" max="45" value="${delayed ? delayed.days : 0}">
+       <p id="delay-result">${delayed ? delayed.text : "Drag to see what runs short."}</p></div>` : "<p>Click to test a delay.</p>");
+    if (pinned) $("delay").addEventListener("input", (e) => delay(id, +e.target.value));
+  } else if (kind === "material") {
+    const s = d.material_supplier[id];
+    panel.innerHTML = `<small>Material</small><h2>${data.materials[id]}</h2>` + rows([["On hand", money(d.material_value[id])], ["Supplier", s >= 0 ? data.suppliers[s] : "–"],
+      ["Goes into", c.products.size + " products"], ["Days short this month", d.material_low_days[id]]]);
   } else {
-    for (const id of ["money", "supplier-card"]) $(id).hidden = true;
-    $("late").innerHTML = '<p class="empty">This twin has no supply data.</p>';
+    panel.innerHTML = `<small>Product</small><h2>${data.products[id]}</h2>` + rows([["In stock", money(d.product_value[id])], ["Made this month", Math.round(d.product_output[id]).toLocaleString() + " units"],
+      ["Materials", c.materials.size], ["Suppliers behind it", c.suppliers.size]]);
   }
-
-  $("product-note").textContent = o.products.length < o.product_count ? `The ${o.products.length} lowest of ${o.product_count}.` : "Select one for its history and projection.";
-  table("products", [["Product"], ["Group"], ["Available", 1], ["Demand / day", 1], ["Cover"]],
-    o.products.map((p) => [esc(p.sku), esc(p.group), units(p.available_units), p.avg_daily_demand_units, cover(p.days_of_cover)]),
-    (i) => showProduct(o.products[i].sku));
-  table("suppliers", [["Supplier"], ["Area"], ["Late", 1], ["Days late", 1], ["Open", 1], ["Overdue", 1]],
-    o.suppliers.map((s) => [esc(s.supplier), esc(s.spend_area), pct(s.share_late), s.avg_days_late_when_late == null ? "–" : s.avg_days_late_when_late.toFixed(1), s.open_orders,
-      s.overdue_orders ? `<span class="flag bad">${s.overdue_orders}</span>` : 0]),
-    (i) => showSupplier(o.suppliers[i].supplier));
-  table("shortages", [["Material"], ["Supplier"], ["From"], ["To"], ["Days", 1]],
-    o.shortages.slice().reverse().map((s) => [esc(s.material), esc(s.supplier), s.first, s.last, s.days]));
-
-  const events = o.changes.events.map((e) => ({at: e.model_date, html: `<li><time>${e.model_date}</time>${esc(e.kind.replace("_", " "))} by ${esc(e.actor)}: ${esc(e.kind === "update" ? Object.entries(e.payload).filter(([k, v]) => v && k !== "through").map(([k, v]) => `${v} ${k.replace("_", " ")}`).join(", ") : e.note || JSON.stringify(e.payload))}</li>`}));
-  const changed = o.changes.facts.map((c) => ({at: c.until, html: changeLine(c)}));
-  const all = events.concat(changed).sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, 60);
-  $("changes").innerHTML = all.map((x) => x.html).join("") || '<li class="empty">Nothing has changed since the twin was built.</li>';
 }
+function pin(kind, id) {
+  clearHits();
+  pinned = pinned && pinned[0] === kind && pinned[1] === id ? null : [kind, id];
+  focus(); describe();
+}
+function clearHits() { delayed = null; document.querySelectorAll(".hit").forEach((n) => n.classList.remove("hit")); }
+
+// The what-if runs on today's state, so it moves the map to the latest month first.
+async function delay(supplier, days) {
+  if (month !== data.months.length - 1) show(data.months.length - 1);
+  document.querySelectorAll(".hit").forEach((n) => n.classList.remove("hit"));
+  if (!days) { delayed = null; $("delay-result").textContent = "Drag to see what runs short."; return; }
+  const answer = (await get(`/api/supplier?id=${encodeURIComponent(data.suppliers[supplier])}&delay=${days}`)).delay;
+  const out = answer.materials_running_out, short = answer.products_affected.filter((p) => p.first_shortfall_day !== p.without_delay);
+  out.forEach((m) => nodes.material[data.materials.indexOf(m.material)].classList.add("hit"));
+  short.forEach((p) => nodes.product[data.products.indexOf(p.sku)].classList.add("hit"));
+  const first = short.length ? `first on day ${Math.min(...short.map((p) => p.first_shortfall_day ?? 999))}` : "stock absorbs the rest";
+  delayed = {days, text: `<span class="alert">${days} days late:</span> ${out.length} material(s) run out, ${short.length} product(s) fall short sooner, ${first}.`};
+  if ($("delay-result")) $("delay-result").innerHTML = delayed.text;
+}
+
+async function start() {
+  data = await get("/api/flows");
+  if (!data.materials.length) { location.replace("/tables"); return; }
+  arrange(); build();
+  $("source").textContent = data.source;
+  $("scrub").max = data.months.length - 1;
+  $("scrub").addEventListener("input", (e) => { stop(); show(+e.target.value); });
+  $("play").addEventListener("click", () => {
+    if (timer) return stop();
+    $("play").textContent = "❚❚";
+    if (month === data.months.length - 1) show(0, true);
+    timer = setInterval(() => month < data.months.length - 1 ? show(month + 1) : stop(), 520);
+  });
+  $("map").addEventListener("click", () => { pinned = null; clearHits(); focus(); describe(); });
+  addEventListener("resize", () => draw(shown, data.by_month[data.months[month]]));
+  show(data.months.length - 1, true);
+}
+function stop() { clearInterval(timer); timer = null; $("play").textContent = "▶"; }
 start();
 </script>
 </body>
