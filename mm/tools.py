@@ -61,6 +61,33 @@ TWIN_TOOLS = [
     _tool("list_events", "Decisions logged in the model, oldest first.", {"limit": INT}),
 ]
 
+# Offered only for a twin built with supply data; the archived eval uses TWIN_TOOLS alone.
+SUPPLY_TOOLS = [
+    _tool(
+        "get_material",
+        "A bought material: stock on hand, planned daily use, days of cover, lead time, cost, open purchase "
+        "orders, and the products that use it.",
+        {"material": STR},
+    ),
+    _tool(
+        "get_supplier",
+        "A supplier's delivery record (share of orders late, average days late), open and overdue orders, "
+        "and its materials ranked by days of cover (lowest first).",
+        {"supplier": STR},
+    ),
+    _tool(
+        "supplier_delay",
+        "What happens if everything a supplier delivers arrives delay_days late: which of its materials run "
+        "out and when, how much output each product loses, and the first day each product falls short.",
+        {"supplier": STR, "delay_days": INT, "horizon_days": INT},
+    ),
+    _tool(
+        "get_capital",
+        "Money tied up at cost: materials on hand, finished goods, and open purchase orders.",
+        {},
+    ),
+]
+
 RAW_TOOLS = [
     _tool("list_tables", "List tables in the company database with row counts.", {}),
     _tool("describe_table", "Columns and the first 3 rows of a table.", {"table": STR}),
@@ -106,6 +133,22 @@ class TwinTools:
         if name == "list_events":
             return t.events(limit=args["limit"] or None)
         raise KeyError(f"unknown tool {name}")
+
+
+class SupplyTools(TwinTools):
+    tools = TWIN_TOOLS + SUPPLY_TOOLS
+
+    def call(self, name: str, args: Args) -> Any:
+        t = self.twin
+        if name == "get_material":
+            return t.material(args["material"])
+        if name == "get_supplier":
+            return t.supplier(args["supplier"])
+        if name == "supplier_delay":
+            return t.supplier_delay(args["supplier"], args["delay_days"], max(1, args["horizon_days"]))
+        if name == "get_capital":
+            return t.capital()
+        return super().call(name, args)
 
 
 class RawTools:

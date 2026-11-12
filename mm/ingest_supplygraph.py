@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from mm.upstream import Upstream
+
 RAW = Path(__file__).resolve().parent.parent / "data" / "raw" / "supplygraph"
 
 FLOWS = {
@@ -39,6 +41,7 @@ class Canonical:
     flows: Iterable[Flow] = field(default_factory=list)
     data_issues: list[str] = field(default_factory=list)
     source: str = ""
+    upstream: Upstream | None = None
 
 
 def read_csv(path: Path) -> list[list[str]]:

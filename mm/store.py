@@ -10,6 +10,7 @@ import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
 
+from mm import upstream
 from mm.ingest_supplygraph import Canonical, Flow
 
 WINDOW_DAYS = 28
@@ -95,7 +96,7 @@ UNION ALL SELECT 'opening_backlog:' || sku, -backlog_low, :basis FROM balance
 def build(canonical: Canonical, path: Path | str) -> sqlite3.Connection:
     """Create the database at `path` from canonical records. Flows may be a generator."""
     db = sqlite3.connect(path)
-    db.executescript(BULK_LOAD + SCHEMA)
+    db.executescript(BULK_LOAD + SCHEMA + upstream.SCHEMA)
     db.executemany("INSERT INTO sku VALUES (:id, :source_column, :group, :subgroup, :ton_per_unit)", canonical.skus)
     db.executemany("INSERT INTO location VALUES (:sku, :plant, :storage)", canonical.locations)
     # Rows arrive in date order but are stored by SKU; staging them and loading sorted keeps the
@@ -114,6 +115,8 @@ def build(canonical: Canonical, path: Path | str) -> sqlite3.Connection:
         [("as_of", last), ("history_start", first), ("source", canonical.source)],
     )
     _refresh_assumptions(db)
+    if canonical.upstream:
+        upstream.load(db, canonical.upstream)
     db.commit()
     db.executescript(DURABLE)
     return db

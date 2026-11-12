@@ -1,4 +1,4 @@
-"""The manufacturer model: positions, group capacity, projections and a shared decision log.
+"""The manufacturer model: positions, capacity, projections, supply, and a shared decision log.
 
 Every figure is defined in `mm/handbook.py`. Reads come from the running balances kept by
 `mm.store`, so their cost does not depend on the length of the history.
@@ -8,15 +8,16 @@ import json
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from mm import store
+from mm import store, upstream
 from mm.ingest_supplygraph import Flow
 from mm.store import WINDOW_DAYS
+from mm.upstream import PurchaseOrder
 
 EVENT_KINDS = ("accept_order", "production_change", "downtime", "note")
 DEFAULT_PATHS = 2000
@@ -239,6 +240,132 @@ class Twin:
             "service_level": service_level,
             "max_extra_units_at_service_level": round(float(np.quantile(limits, 1 - service_level)), 1),
         }
+
+    def _use(self, material_id: str) -> tuple[float, list[str]]:
+        """Planned daily use of a material, and the products that use it."""
+        needs = self.db.execute("SELECT sku, qty FROM bom WHERE material = ? ORDER BY sku", (material_id,)).fetchall()
+        return sum(qty * self._one(sku)["production"] for sku, qty in needs), [sku for sku, _ in needs]
+
+    def _material(self, row: sqlite3.Row) -> dict[str, Any]:
+        use, products = self._use(row["id"])
+        today = date.fromisoformat(self.meta("as_of"))
+        return {
+            "material": row["id"],
+            "supplier": row["supplier"],
+            "on_hand_units": round(row["on_hand"], 1),
+            "planned_daily_use_units": round(use, 2),
+            "days_of_cover": round(row["on_hand"] / use, 1) if use > 0 else None,
+            "lead_days": row["lead_days"],
+            "unit_cost": row["unit_cost"],
+            "stock_value": round(row["on_hand"] * row["unit_cost"], 2),
+            "open_orders": [
+                {
+                    "order": o["id"],
+                    "units": o["qty"],
+                    "promised": o["promised"],
+                    "days_overdue": max(0, (today - date.fromisoformat(o["promised"])).days),
+                }
+                for o in upstream.open_orders(self.db, row["id"])
+            ],
+            "used_by": products,
+        }
+
+    def material(self, material_id: str) -> dict[str, Any]:
+        rows = upstream.stock(self.db, "WHERE m.id = ?", (material_id,))
+        if not rows:
+            raise KeyError(f"unknown material {material_id!r}")
+        return self._material(rows[0])
+
+    def supplier(self, supplier_id: str) -> dict[str, Any]:
+        """A supplier's delivery record and the materials it supplies, lowest cover first."""
+        record = self.db.execute("SELECT * FROM supplier WHERE id = ?", (supplier_id,)).fetchone()
+        if record is None:
+            raise KeyError(f"unknown supplier {supplier_id!r}")
+        materials = [self._material(row) for row in upstream.stock(self.db, "WHERE m.supplier = ?", (supplier_id,))]
+        materials.sort(key=lambda m: (m["days_of_cover"] is None, m["days_of_cover"] or 0))
+        received, late = record["orders_received"], record["orders_late"]
+        return {
+            "supplier": supplier_id,
+            "spend_area": record["spend_area"],
+            "orders_received": received,
+            "share_late": round(late / received, 3) if received else None,
+            "avg_days_late_when_late": round(record["days_late"] / late, 1) if late else None,
+            "open_orders": sum(len(m["open_orders"]) for m in materials),
+            "overdue_orders": sum(o["days_overdue"] > 0 for m in materials for o in m["open_orders"]),
+            "materials": [
+                {k: m[k] for k in ("material", "on_hand_units", "planned_daily_use_units", "days_of_cover", "used_by")}
+                for m in materials
+            ],
+        }
+
+    def _everything(self) -> list[dict[str, Any]]:
+        groups = [g for (g,) in self.db.execute("SELECT DISTINCT grp FROM sku ORDER BY grp")]
+        return [dict(row) for group in groups for row in self._positions("grp", group)]
+
+    def supplier_delay(self, supplier_id: str, delay_days: int, horizon_days: int = 60) -> dict[str, Any]:
+        """What changes if everything this supplier delivers arrives `delay_days` later than planned.
+
+        Both runs follow `upstream.outlook`; only materials and products whose outcome differs
+        from the run without the delay are listed.
+        """
+        if delay_days < 0 or horizon_days < 1:
+            raise ValueError("delay_days cannot be negative and horizon_days must be at least 1")
+        theirs = [m for (m,) in self.db.execute("SELECT id FROM material WHERE supplier = ?", (supplier_id,))]
+        if not theirs:
+            raise KeyError(f"unknown supplier {supplier_id!r}")
+        positions = self._everything()
+        today = date.fromisoformat(self.meta("as_of")).toordinal()
+        before = upstream.outlook(self.db, positions, today, horizon_days)
+        after = upstream.outlook(self.db, positions, today, horizon_days, dict.fromkeys(theirs, delay_days))
+        empty_before, empty_after = before.first_empty(), after.first_empty()
+        short_before, short_after = before.first_short(), after.first_short()
+        lost = dict(zip(after.products, (after.lost_output - before.lost_output).tolist(), strict=True))
+        return {
+            "supplier": supplier_id,
+            "delay_days": delay_days,
+            "horizon_days": horizon_days,
+            "materials_running_out": [
+                {"material": m, "runs_out_day": empty_after[m], "without_delay": empty_before[m]}
+                for m in theirs
+                if empty_after[m] != empty_before[m]
+            ],
+            "products_affected": sorted(
+                (
+                    {
+                        "sku": sku,
+                        "output_lost_units": round(units, 1),
+                        "first_shortfall_day": short_after[sku],
+                        "without_delay": short_before[sku],
+                    }
+                    for sku, units in lost.items()
+                    if units > 1e-9
+                ),
+                key=lambda p: (p["first_shortfall_day"] is None, p["first_shortfall_day"] or 0, p["sku"]),
+            ),
+        }
+
+    def capital(self) -> dict[str, Any]:
+        """Money tied up in stock and committed to open purchase orders, at cost."""
+        materials = upstream.stock(self.db)
+        cost = {m["id"]: m["unit_cost"] for m in materials}
+        unit_value = dict(self.db.execute("SELECT sku, conversion FROM product_cost"))
+        for sku, material, qty in self.db.execute("SELECT sku, material, qty FROM bom"):
+            unit_value[sku] = unit_value.get(sku, 0.0) + qty * cost[material]
+        finished = sum((p["factory"] + p["storage"]) * unit_value.get(p["sku"], 0.0) for p in self._everything())
+        return {
+            "as_of": self.meta("as_of"),
+            "materials_on_hand": round(sum(m["on_hand"] * m["unit_cost"] for m in materials), 2),
+            "finished_goods": round(finished, 2),
+            "open_purchase_orders": round(
+                sum(o["qty"] * cost[o["material"]] for o in upstream.open_orders(self.db)), 2
+            ),
+        }
+
+    def place_order(self, material_id: str, qty: float, promised: str) -> int:
+        return upstream.place_order(self.db, PurchaseOrder(material_id, self.meta("as_of"), promised, qty))
+
+    def receive(self, order_id: int, date: str | None = None) -> None:
+        upstream.receive(self.db, order_id, date or self.meta("as_of"))
 
     def record(self, kind: str, payload: dict[str, Any], actor: str, note: str = "") -> dict[str, Any]:
         if kind not in EVENT_KINDS:

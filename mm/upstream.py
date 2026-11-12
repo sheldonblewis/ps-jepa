@@ -1,0 +1,235 @@
+"""The supply side of the twin: suppliers, bought materials, what each product needs, and orders.
+
+Material stock is never stored. It is the opening stock, plus everything received, minus what
+production has used, and production's total is already kept per SKU in `balance`. Recording a
+day of output therefore draws down materials without a second write.
+"""
+
+import sqlite3
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any, NamedTuple
+
+import numpy as np
+
+SCHEMA = """
+CREATE TABLE supplier (id TEXT PRIMARY KEY, spend_area TEXT, orders_received INTEGER DEFAULT 0,
+                       orders_late INTEGER DEFAULT 0, days_late REAL DEFAULT 0);
+CREATE TABLE material (id TEXT PRIMARY KEY, supplier TEXT, unit_cost REAL, lead_days INTEGER,
+                       opening_stock REAL, received REAL DEFAULT 0);
+CREATE INDEX material_supplier ON material (supplier);
+CREATE TABLE bom (sku TEXT, material TEXT, qty REAL, PRIMARY KEY (sku, material)) WITHOUT ROWID;
+CREATE INDEX bom_material ON bom (material);
+CREATE TABLE product_cost (sku TEXT PRIMARY KEY, conversion REAL) WITHOUT ROWID;
+CREATE TABLE purchase_order (id INTEGER PRIMARY KEY, material TEXT, ordered TEXT, promised TEXT,
+                             received TEXT, qty REAL);
+CREATE INDEX purchase_order_open ON purchase_order (material) WHERE received IS NULL;
+"""
+
+STOCK = """
+SELECT m.id, m.supplier, m.unit_cost, m.lead_days,
+       m.opening_stock + m.received - COALESCE(SUM(b.qty * made.made), 0) AS on_hand
+FROM material m
+LEFT JOIN bom b ON b.material = m.id
+LEFT JOIN balance made ON made.sku = b.sku
+{where}
+GROUP BY m.id
+ORDER BY m.id
+"""
+
+SUPPLIER_RECORD = """
+UPDATE supplier SET
+    orders_received = orders_received + t.orders,
+    orders_late = orders_late + t.late,
+    days_late = days_late + t.days
+FROM (
+    SELECT m.supplier, COUNT(*) AS orders, SUM(p.received > p.promised) AS late,
+           SUM(MAX(0, julianday(p.received) - julianday(p.promised))) AS days
+    FROM purchase_order p JOIN material m ON m.id = p.material
+    WHERE p.received IS NOT NULL AND {orders}
+    GROUP BY m.supplier
+) t
+WHERE supplier.id = t.supplier
+"""
+
+
+class Supplier(NamedTuple):
+    id: str
+    spend_area: str = ""
+
+
+class Material(NamedTuple):
+    id: str
+    supplier: str
+    unit_cost: float
+    lead_days: int
+    opening_stock: float
+
+
+class Requirement(NamedTuple):
+    """Units of `material` used to make one unit of `sku`."""
+
+    sku: str
+    material: str
+    qty: float
+
+
+class PurchaseOrder(NamedTuple):
+    material: str
+    ordered: str
+    promised: str
+    qty: float
+    received: str | None = None
+
+
+@dataclass
+class Upstream:
+    suppliers: list[Supplier] = field(default_factory=list)
+    materials: list[Material] = field(default_factory=list)
+    bom: list[Requirement] = field(default_factory=list)
+    orders: Iterable[PurchaseOrder] = field(default_factory=list)
+    conversion_cost: dict[str, float] = field(default_factory=dict)
+
+
+def load(db: sqlite3.Connection, upstream: Upstream) -> None:
+    db.executemany("INSERT INTO supplier (id, spend_area) VALUES (?, ?)", upstream.suppliers)
+    db.executemany(
+        "INSERT INTO material (id, supplier, unit_cost, lead_days, opening_stock) VALUES (?, ?, ?, ?, ?)",
+        upstream.materials,
+    )
+    db.executemany("INSERT INTO bom VALUES (?, ?, ?)", upstream.bom)
+    db.executemany("INSERT INTO product_cost VALUES (?, ?)", upstream.conversion_cost.items())
+    db.executemany(
+        "INSERT INTO purchase_order (material, ordered, promised, qty, received) VALUES (?, ?, ?, ?, ?)",
+        upstream.orders,
+    )
+    db.execute(
+        "UPDATE material SET received = COALESCE("
+        "(SELECT SUM(qty) FROM purchase_order p WHERE p.material = material.id AND p.received IS NOT NULL), 0)"
+    )
+    db.execute(SUPPLIER_RECORD.format(orders="TRUE"))
+
+
+def place_order(db: sqlite3.Connection, order: PurchaseOrder) -> int:
+    if not db.execute("SELECT 1 FROM material WHERE id = ?", (order.material,)).fetchone():
+        raise KeyError(f"unknown material {order.material!r}")
+    if order.received is not None:
+        raise ValueError("a new order cannot already be received")
+    with db:
+        cursor = db.execute(
+            "INSERT INTO purchase_order (material, ordered, promised, qty) VALUES (?, ?, ?, ?)", order[:4]
+        )
+    return cursor.lastrowid
+
+
+def receive(db: sqlite3.Connection, order_id: int, date: str) -> None:
+    """Mark an open order as delivered in full on `date`."""
+    row = db.execute("SELECT material, qty, received FROM purchase_order WHERE id = ?", (order_id,)).fetchone()
+    if row is None:
+        raise KeyError(f"unknown purchase order {order_id}")
+    material, qty, received = row
+    if received is not None:
+        raise ValueError(f"purchase order {order_id} was already received on {received}")
+    with db:
+        db.execute("UPDATE purchase_order SET received = ? WHERE id = ?", (date, order_id))
+        db.execute("UPDATE material SET received = received + ? WHERE id = ?", (qty, material))
+        db.execute(SUPPLIER_RECORD.format(orders="p.id = ?"), (order_id,))
+
+
+def stock(db: sqlite3.Connection, where: str = "", args: tuple = ()) -> list[sqlite3.Row]:
+    return db.execute(STOCK.format(where=where), args).fetchall()
+
+
+def open_orders(db: sqlite3.Connection, material: str | None = None) -> list[sqlite3.Row]:
+    where, args = ("AND material = ?", (material,)) if material else ("", ())
+    return db.execute(
+        f"SELECT id, material, ordered, promised, qty FROM purchase_order WHERE received IS NULL {where} "
+        "ORDER BY promised, id",
+        args,
+    ).fetchall()
+
+
+@dataclass(frozen=True)
+class Outlook:
+    """Material stock and product availability over the coming days, for the whole company.
+
+    Arrays are indexed [material, day] and [product, day]; day 0 is tomorrow.
+    """
+
+    materials: list[str]
+    products: list[str]
+    material_stock: np.ndarray
+    available: np.ndarray
+    lost_output: np.ndarray
+
+    def first_empty(self) -> dict[str, int | None]:
+        """The first day each material cannot cover the day's planned use."""
+        return dict(zip(self.materials, _first_day(self.material_stock < 0), strict=True))
+
+    def first_short(self) -> dict[str, int | None]:
+        return dict(zip(self.products, _first_day(self.available < 0), strict=True))
+
+
+def _first_day(flags: np.ndarray) -> list[int | None]:
+    return [int(row.argmax()) + 1 if row.any() else None for row in flags]
+
+
+def outlook(
+    db: sqlite3.Connection,
+    positions: list[dict[str, Any]],
+    as_of_ordinal: int,
+    horizon_days: int,
+    delay: dict[str, int] | None = None,
+) -> Outlook:
+    """Step the company forward a day at a time, limiting output by the materials on hand.
+
+    Open orders arrive on their promised day, or tomorrow if that day has passed. Orders not yet
+    placed are assumed to keep pace with use, but cannot arrive sooner than the material's lead
+    time. `delay` maps a material to extra days added to both. When a material runs short, the
+    products that use it share what is left in proportion to their plans, and output lost that
+    way is not made up later.
+    """
+    delay = delay or {}
+    materials = stock(db)
+    material_at = {m["id"]: i for i, m in enumerate(materials)}
+    product_at = {p["sku"]: i for i, p in enumerate(positions)}
+    edges = db.execute("SELECT sku, material, qty FROM bom").fetchall()
+    of_product = np.array([product_at[sku] for sku, _, _ in edges], dtype=int)
+    of_material = np.array([material_at[material] for _, material, _ in edges], dtype=int)
+    per_unit = np.array([qty for _, _, qty in edges], dtype=float)
+
+    plan = np.array([p["production"] for p in positions], dtype=float)
+    demand = np.array([p["demand"] for p in positions], dtype=float)
+    planned_use = np.bincount(of_material, per_unit * plan[of_product], minlength=len(materials))
+
+    arrivals = np.zeros((len(materials), horizon_days))
+    for order in open_orders(db):
+        i = material_at[order["material"]]
+        day = max(1, _ordinal(order["promised"]) - as_of_ordinal) + delay.get(order["material"], 0)
+        if day <= horizon_days:
+            arrivals[i, day - 1] += order["qty"]
+    for i, m in enumerate(materials):
+        arrivals[i, m["lead_days"] + delay.get(m["id"], 0) :] += planned_use[i]
+
+    on_hand = np.array([m["on_hand"] for m in materials], dtype=float)
+    available = np.array([p["factory"] + p["storage"] - p["backlog"] for p in positions], dtype=float)
+    material_stock = np.empty((len(materials), horizon_days))
+    availability = np.empty((len(positions), horizon_days))
+    lost = np.zeros(len(positions))
+    for day in range(horizon_days):
+        on_hand = on_hand + arrivals[:, day]
+        material_stock[:, day] = on_hand - planned_use
+        covered = np.where(planned_use > 0, np.clip(on_hand / np.maximum(planned_use, 1e-12), 0.0, 1.0), 1.0)
+        share = np.ones(len(positions))
+        np.minimum.at(share, of_product, covered[of_material])
+        made = plan * share
+        on_hand = on_hand - np.bincount(of_material, per_unit * made[of_product], minlength=len(materials))
+        available = available + made - demand
+        availability[:, day] = available
+        lost += plan - made
+    return Outlook([m["id"] for m in materials], [p["sku"] for p in positions], material_stock, availability, lost)
+
+
+def _ordinal(day: str) -> int:
+    return date.fromisoformat(day).toordinal()
