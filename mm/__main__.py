@@ -1,0 +1,73 @@
+"""Build a twin from a directory of exported tables, keep it up to date, and serve it.
+
+    python -m mm build  exports/ twin.db     # first load
+    python -m mm update exports/ twin.db     # apply whatever is new; safe to run on a schedule
+    python -m mm show   twin.db              # what the twin holds
+    python -m mm serve  twin.db              # tools for an MCP client
+
+The layout of `exports/` is described in `mm/tables.py`.
+"""
+
+import argparse
+import json
+import sqlite3
+from pathlib import Path
+
+from mm import store, sync, tables
+from mm.twin import Twin
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="mm", description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("build", "update"):
+        command = commands.add_parser(name)
+        command.add_argument("source", type=Path)
+        command.add_argument("twin", type=Path)
+    for name in ("show", "serve"):
+        commands.add_parser(name).add_argument("twin", type=Path)
+    args = parser.parse_args(argv)
+
+    if args.command == "build":
+        if args.twin.exists():
+            parser.error(f"{args.twin} exists; use `update`, or delete it to rebuild")
+        store.build(tables.read(args.source), args.twin).close()
+    elif not args.twin.exists():
+        parser.error(f"{args.twin} does not exist; use `build` first")
+
+    if args.command == "update":
+        db = sqlite3.connect(args.twin)
+        print(json.dumps(sync.update(db, tables.read(args.source)), indent=2))
+        db.close()
+    elif args.command == "serve":
+        try:
+            from mm import serve
+        except ImportError:
+            parser.error("serving needs the mcp package: pip install -e '.[serve]'")
+        serve.main(args.twin)
+    else:
+        print(json.dumps(summary(Twin(args.twin)), indent=2))
+
+
+def summary(twin: Twin) -> dict:
+    count = {
+        table: twin.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        for table in ("sku", "day", "flow", "supplier", "material", "purchase_order")
+    }
+    overview = twin.overview()
+    return {
+        "source": overview["source"],
+        "from": overview["history_start"],
+        "through": overview["as_of"],
+        "products": count["sku"],
+        "days": count["day"],
+        "flow_rows": count["flow"],
+        "suppliers": count["supplier"],
+        "materials": count["material"],
+        "purchase_orders": count["purchase_order"],
+        "data_issues": overview["data_issues"],
+    }
+
+
+if __name__ == "__main__":
+    main()
