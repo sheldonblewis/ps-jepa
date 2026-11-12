@@ -2,7 +2,7 @@
 
 A persistent model of a manufacturer that an LLM queries and updates through tools, and an eval of whether that beats giving the LLM the same data as raw tables.
 
-The model holds stock, backlog, capacity and a shared decision log. It answers "can we take this order?" with a day-by-day projection, and "how sure are we?" with a Monte Carlo simulation over recent days.
+The model holds stock, backlog, capacity and a shared decision log. It answers "can we take this order?" with a day-by-day projection, and "how sure are we?" with a Monte Carlo simulation over recent days. With supply data it also holds suppliers, materials and purchase orders, and answers "this supplier is two weeks late: what runs short, and when?"
 
 ## Result
 
@@ -44,12 +44,38 @@ No query reads a SKU's history. Running totals and running minima are kept per S
 
 Synthetic data (`mm/synth.py`), 250 SKUs per group, median of 50 calls, M4 laptop. Appending a day is linear in the number of SKUs. Reproduce with `python -m mm.bench`.
 
+## Supply
+
+`mm/upstream.py` adds suppliers, bought materials, what each product needs, and purchase orders. Material stock is not stored: it is opening stock plus receipts minus what production has used, so appending a day of output draws materials down with no second write.
+
+`mm/paint.py` builds a paint manufacturer to exercise it.
+
+| | source |
+|---|---|
+| 198 parts, 48 manufacturing steps, 25 products; costs, lead times, demand levels | a paint company's supply chain, mapped by Willems (2008) |
+| how far each supplier's deliveries stray from its usual lead time | 237 material vendors of a paints multinational, BPI Challenge 2019 |
+| daily orders, output, purchases and receipts | simulated from reorder and stock-target policies |
+
+Two years of it gives 10,622 purchase orders, 45% of them late. Delaying one packaging supplier by 14 days:
+
+```
+>>> twin.supplier_delay("vendorID_0103", 14)
+materials_running_out   Part_0189 on day 14, Part_0017 on day 15, three more by day 18
+products_affected       Retail_0022 short on day 46 (day 57 without the delay)
+                        Retail_0014 short on day 57 (not short without it)
+                        output lost on others, absorbed by stock
+```
+
+The what-if steps the whole company forward a day at a time and takes 3 ms. Open orders arrive when promised; orders not yet placed keep pace with use but cannot arrive sooner than the lead time; a short material is shared between the products that use it. `capital()` reports money tied up in materials, finished goods and open orders.
+
+The simulated history is not evidence about any real company, and this layer is not yet part of the eval.
+
 ## Design
 
 - **`mm/store.py`**: SQLite schema, bulk build and `append_day`. Flows are staged and loaded in key order; balances come from one windowed pass. A test checks that appending days gives the same model as rebuilding from the full history.
 - **`mm/twin.py`**: positions, group capacity and load, `project`, `simulate`, and an append-only event log. Projection and simulation share one definition (`Plan`), evaluated on average rates or on sampled paths.
 - **Inferred values carry their basis.** Opening balances and capacity aren't in the data; each is stored with the rule that produced it.
-- **`mm/ingest_supplygraph.py`** is the only dataset-specific code. It emits canonical records; `mm/synth.py` emits the same type.
+- **`mm/ingest_supplygraph.py`** is the only code specific to SupplyGraph. It emits canonical records; `mm/synth.py` and `mm/paint.py` emit the same type.
 - **`eval/answer_key.py`** is a second implementation of the definitions, on the raw tables, sharing no code with `mm`. Tests assert the two agree.
 - **`eval/run.py`** gives each case a private copy of the database. Sessions within a case share nothing but that database, which is what the persistence cases test.
 
@@ -66,6 +92,7 @@ python -m eval.run --dry-run          # offline, with a scripted stand-in for th
 python -m eval.run --arms twin raw    # needs ANTHROPIC_API_KEY; the archived run cost $6.92
 python -m eval.report results/2026-11-06-opus-medium
 python -m mm.bench
+python -m mm.paint build/paint.db     # the paint manufacturer, with suppliers and materials
 ```
 
-Data: SupplyGraph (Wasi et al., 2024), LGPL-2.1, in `data/raw/supplygraph/`.
+Data: SupplyGraph (Wasi et al., 2024), LGPL-2.1, in `data/raw/supplygraph/`. Reference tables from Willems (2008) and BPI Challenge 2019 (CC BY 4.0) in [`data/reference`](data/reference).
