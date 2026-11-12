@@ -1,8 +1,24 @@
 # manufacturer-model
 
-A persistent model of a manufacturer that an LLM queries and updates through tools, and an eval of whether that beats giving the LLM the same data as raw tables.
+A persistent model of one manufacturer, built from its operational data, kept current as new data arrives, and queried by an LLM through tools. Plus an eval of whether that beats giving the LLM the same data as raw tables.
 
-The model holds stock, backlog, capacity and a shared decision log. It answers "can we take this order?" with a day-by-day projection, and "how sure are we?" with a Monte Carlo simulation over recent days. With supply data it also holds suppliers, materials and purchase orders, and answers "this supplier is two weeks late: what runs short, and when?"
+The model holds stock, backlog, capacity, suppliers, materials, purchase orders and a shared decision log. It answers questions like:
+
+- "Can we take this order?" with a day-by-day projection.
+- "How sure are we?" with a Monte Carlo simulation over recent days.
+- "This supplier is two weeks late: what runs short, and when?" by stepping the whole company forward.
+
+## Use
+
+```
+python -m mm build  exports/ twin.db     # first load, from a directory of CSV exports
+python -m mm update exports/ twin.db     # apply whatever is new; safe to run on a schedule
+python -m mm serve  twin.db              # tools for any MCP client
+```
+
+- **Build.** `mm/tables.py` reads six tables (products, flows, suppliers, materials, bill of materials, purchase orders); only the first two are required. A `mapping.toml` renames an export's own files and columns, and bad rows are reported by file and line.
+- **Update.** `mm/sync.py` applies only what the twin hasn't seen: new days, new products and materials, new orders, and deliveries of open orders. Running it twice changes nothing, and a test checks that building from 120 days and updating to 200 gives the same database as building from 200.
+- **Serve.** `mm/serve.py` exposes 15 tools over MCP: positions, projections, simulation, supplier what-ifs, money tied up, search by partial name, logged decisions, and read-only SQL for whatever the tools don't cover.
 
 ## Result
 
@@ -29,7 +45,7 @@ Per-type tables and every session's answer, tool calls and token usage are in [`
 
 - The raw arm was handed exact definitions of every metric. Where those aren't written down, raw SQL has to guess them. That case is untested and is the most useful next run.
 - One run per case, one model, one effort level.
-- The archived run predates the storage rewrite below. The tool surface and definitions are unchanged, and the outputs agree to within rounding; `simulate` is not yet part of the eval.
+- The archived run predates the storage rewrite below. The tool surface and definitions are unchanged, and the outputs agree to within rounding; the eval covers the first 8 of the 15 tools, so `simulate` and the supply tools are untested by it.
 
 ## Scale
 
@@ -48,7 +64,7 @@ Synthetic data (`mm/synth.py`), 250 SKUs per group, median of 50 calls, M4 lapto
 
 `mm/upstream.py` adds suppliers, bought materials, what each product needs, and purchase orders. Material stock is not stored: it is opening stock plus receipts minus what production has used, so appending a day of output draws materials down with no second write.
 
-`mm/paint.py` builds a paint manufacturer to exercise it.
+`mm/paint.py` writes a paint manufacturer as CSV exports to exercise the whole path.
 
 | | source |
 |---|---|
@@ -68,31 +84,35 @@ products_affected       Retail_0022 short on day 46 (day 57 without the delay)
 
 The what-if steps the whole company forward a day at a time and takes 3 ms. Open orders arrive when promised; orders not yet placed keep pace with use but cannot arrive sooner than the lead time; a short material is shared between the products that use it. `capital()` reports money tied up in materials, finished goods and open orders.
 
-The simulated history is not evidence about any real company, and this layer is not yet part of the eval.
+The simulated history is not evidence about any real company.
 
 ## Design
 
+- **`mm/records.py`**: the records every source is reduced to. `mm/tables.py`, `mm/ingest_supplygraph.py`, `mm/synth.py` and `mm/paint.py` all emit them, and nothing downstream knows which it was.
 - **`mm/store.py`**: SQLite schema, bulk build and `append_day`. Flows are staged and loaded in key order; balances come from one windowed pass. A test checks that appending days gives the same model as rebuilding from the full history.
-- **`mm/twin.py`**: positions, group capacity and load, `project`, `simulate`, and an append-only event log. Projection and simulation share one definition (`Plan`), evaluated on average rates or on sampled paths.
+- **`mm/twin.py`**: positions, group capacity and load, `project`, `simulate`, the supply questions, and an append-only event log shared by decisions and data updates. Projection and simulation share one definition (`Plan`), evaluated on average rates or on sampled paths.
 - **Inferred values carry their basis.** Opening balances and capacity aren't in the data; each is stored with the rule that produced it.
-- **`mm/ingest_supplygraph.py`** is the only code specific to SupplyGraph. It emits canonical records; `mm/synth.py` and `mm/paint.py` emit the same type.
 - **`eval/answer_key.py`** is a second implementation of the definitions, on the raw tables, sharing no code with `mm`. Tests assert the two agree.
 - **`eval/run.py`** gives each case a private copy of the database. Sessions within a case share nothing but that database, which is what the persistence cases test.
 
-Not production-grade yet: one SQLite file with a single writer, one site, no corrections to logged decisions, and the scale test is synthetic.
+Not production-grade yet: one SQLite file with a single writer, one site, history is never revised once a day is recorded, and the scale test is synthetic.
 
 ## Run
 
 ```
-pip install -e '.[dev]'
+pip install -e '.[dev,serve]'
 pytest
+
+python -m mm.paint exports/paint      # the paint manufacturer, as CSV exports
+python -m mm build exports/paint build/paint.db
+python -m mm show build/paint.db
+
 python -m mm.build                    # twin and raw databases from the SupplyGraph files
 python -m eval.questions              # cases and expected answers
 python -m eval.run --dry-run          # offline, with a scripted stand-in for the model
 python -m eval.run --arms twin raw    # needs ANTHROPIC_API_KEY; the archived run cost $6.92
 python -m eval.report results/2026-11-06-opus-medium
 python -m mm.bench
-python -m mm.paint build/paint.db     # the paint manufacturer, with suppliers and materials
 ```
 
 Data: SupplyGraph (Wasi et al., 2024), LGPL-2.1, in `data/raw/supplygraph/`. Reference tables from Willems (2008) and BPI Challenge 2019 (CC BY 4.0) in [`data/reference`](data/reference).
