@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from mm import store
-from mm.ingest_supplygraph import Canonical, Flow
+from mm.records import Canonical, Flow
 
 START = date(2022, 1, 1)
 SKUS_PER_GROUP = 250

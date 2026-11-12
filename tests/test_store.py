@@ -1,7 +1,7 @@
 import pytest
 
 from mm import store, synth
-from mm.ingest_supplygraph import Canonical, Flow
+from mm.records import Canonical, Flow
 from mm.twin import Twin
 
 SKUS, DAYS, HELD_BACK = 12, 90, 30

@@ -1,12 +1,9 @@
 """SupplyGraph CSVs to canonical records. The only dataset-specific code in the project."""
 
 import csv
-from collections.abc import Iterable
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NamedTuple
 
-from mm.upstream import Upstream
+from mm.records import Canonical, Flow
 
 RAW = Path(__file__).resolve().parent.parent / "data" / "raw" / "supplygraph"
 
@@ -21,27 +18,6 @@ LOCATIONS = "Nodes__Nodes_Type_(Plant_&_Storage).csv"
 WEIGHTS = "Weight__Production.csv"
 DUPLICATE_SUFFIX = ".1"
 SOURCE = "SupplyGraph (Wasi et al. 2024), FMCG manufacturer, Bangladesh"
-
-
-class Flow(NamedTuple):
-    sku: str
-    date: str
-    production: float = 0.0
-    factory_issue: float = 0.0
-    delivery: float = 0.0
-    sales_order: float = 0.0
-
-
-@dataclass
-class Canonical:
-    """Dataset-independent records the twin is built from. `flows` may be a generator."""
-
-    skus: list[dict[str, Any]] = field(default_factory=list)
-    locations: list[dict[str, Any]] = field(default_factory=list)
-    flows: Iterable[Flow] = field(default_factory=list)
-    data_issues: list[str] = field(default_factory=list)
-    source: str = ""
-    upstream: Upstream | None = None
 
 
 def read_csv(path: Path) -> list[list[str]]:

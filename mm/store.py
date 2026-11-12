@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from mm import upstream
-from mm.ingest_supplygraph import Canonical, Flow
+from mm.records import Canonical, Flow
 
 WINDOW_DAYS = 28
 CAPACITY_PERCENTILE = 0.95

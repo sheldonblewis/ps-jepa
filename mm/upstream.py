@@ -2,16 +2,19 @@
 
 Material stock is never stored. It is the opening stock, plus everything received, minus what
 production has used, and production's total is already kept per SKU in `balance`. Recording a
-day of output therefore draws down materials without a second write.
+day of output therefore draws down materials without a second write. A requirement added later
+remembers how much had been made before it applied (`made_before`), so it uses nothing in arrears.
 """
 
 import sqlite3
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date
-from typing import Any, NamedTuple
+from typing import Any
 
 import numpy as np
+
+from mm.records import PurchaseOrder, Upstream
 
 SCHEMA = """
 CREATE TABLE supplier (id TEXT PRIMARY KEY, spend_area TEXT, orders_received INTEGER DEFAULT 0,
@@ -19,17 +22,18 @@ CREATE TABLE supplier (id TEXT PRIMARY KEY, spend_area TEXT, orders_received INT
 CREATE TABLE material (id TEXT PRIMARY KEY, supplier TEXT, unit_cost REAL, lead_days INTEGER,
                        opening_stock REAL, received REAL DEFAULT 0);
 CREATE INDEX material_supplier ON material (supplier);
-CREATE TABLE bom (sku TEXT, material TEXT, qty REAL, PRIMARY KEY (sku, material)) WITHOUT ROWID;
+CREATE TABLE bom (sku TEXT, material TEXT, qty REAL, made_before REAL DEFAULT 0,
+                  PRIMARY KEY (sku, material)) WITHOUT ROWID;
 CREATE INDEX bom_material ON bom (material);
 CREATE TABLE product_cost (sku TEXT PRIMARY KEY, conversion REAL) WITHOUT ROWID;
-CREATE TABLE purchase_order (id INTEGER PRIMARY KEY, material TEXT, ordered TEXT, promised TEXT,
-                             received TEXT, qty REAL);
+CREATE TABLE purchase_order (reference TEXT PRIMARY KEY, material TEXT, ordered TEXT, promised TEXT,
+                             qty REAL, received TEXT);
 CREATE INDEX purchase_order_open ON purchase_order (material) WHERE received IS NULL;
 """
 
 STOCK = """
 SELECT m.id, m.supplier, m.unit_cost, m.lead_days,
-       m.opening_stock + m.received - COALESCE(SUM(b.qty * made.made), 0) AS on_hand
+       m.opening_stock + m.received - COALESCE(SUM(b.qty * (made.made - b.made_before)), 0) AS on_hand
 FROM material m
 LEFT JOIN bom b ON b.material = m.id
 LEFT JOIN balance made ON made.sku = b.sku
@@ -54,56 +58,15 @@ WHERE supplier.id = t.supplier
 """
 
 
-class Supplier(NamedTuple):
-    id: str
-    spend_area: str = ""
-
-
-class Material(NamedTuple):
-    id: str
-    supplier: str
-    unit_cost: float
-    lead_days: int
-    opening_stock: float
-
-
-class Requirement(NamedTuple):
-    """Units of `material` used to make one unit of `sku`."""
-
-    sku: str
-    material: str
-    qty: float
-
-
-class PurchaseOrder(NamedTuple):
-    material: str
-    ordered: str
-    promised: str
-    qty: float
-    received: str | None = None
-
-
-@dataclass
-class Upstream:
-    suppliers: list[Supplier] = field(default_factory=list)
-    materials: list[Material] = field(default_factory=list)
-    bom: list[Requirement] = field(default_factory=list)
-    orders: Iterable[PurchaseOrder] = field(default_factory=list)
-    conversion_cost: dict[str, float] = field(default_factory=dict)
-
-
 def load(db: sqlite3.Connection, upstream: Upstream) -> None:
     db.executemany("INSERT INTO supplier (id, spend_area) VALUES (?, ?)", upstream.suppliers)
     db.executemany(
         "INSERT INTO material (id, supplier, unit_cost, lead_days, opening_stock) VALUES (?, ?, ?, ?, ?)",
         upstream.materials,
     )
-    db.executemany("INSERT INTO bom VALUES (?, ?, ?)", upstream.bom)
+    db.executemany("INSERT INTO bom (sku, material, qty) VALUES (?, ?, ?)", upstream.bom)
     db.executemany("INSERT INTO product_cost VALUES (?, ?)", upstream.conversion_cost.items())
-    db.executemany(
-        "INSERT INTO purchase_order (material, ordered, promised, qty, received) VALUES (?, ?, ?, ?, ?)",
-        upstream.orders,
-    )
+    db.executemany("INSERT INTO purchase_order VALUES (?, ?, ?, ?, ?, ?)", upstream.orders)
     db.execute(
         "UPDATE material SET received = COALESCE("
         "(SELECT SUM(qty) FROM purchase_order p WHERE p.material = material.id AND p.received IS NOT NULL), 0)"
@@ -111,30 +74,55 @@ def load(db: sqlite3.Connection, upstream: Upstream) -> None:
     db.execute(SUPPLIER_RECORD.format(orders="TRUE"))
 
 
-def place_order(db: sqlite3.Connection, order: PurchaseOrder) -> int:
+def place_order(db: sqlite3.Connection, order: PurchaseOrder) -> None:
+    """Add an order. One that arrives already delivered is counted as received straight away."""
     if not db.execute("SELECT 1 FROM material WHERE id = ?", (order.material,)).fetchone():
         raise KeyError(f"unknown material {order.material!r}")
-    if order.received is not None:
-        raise ValueError("a new order cannot already be received")
+    if db.execute("SELECT 1 FROM purchase_order WHERE reference = ?", (order.reference,)).fetchone():
+        raise ValueError(f"purchase order {order.reference!r} already exists")
     with db:
-        cursor = db.execute(
-            "INSERT INTO purchase_order (material, ordered, promised, qty) VALUES (?, ?, ?, ?)", order[:4]
-        )
-    return cursor.lastrowid
+        db.execute("INSERT INTO purchase_order VALUES (?, ?, ?, ?, ?, NULL)", order[:5])
+        if order.received is not None:
+            _receive(db, order.reference, order.material, order.qty, order.received)
 
 
-def receive(db: sqlite3.Connection, order_id: int, date: str) -> None:
+def receive(db: sqlite3.Connection, reference: str, date: str) -> None:
     """Mark an open order as delivered in full on `date`."""
-    row = db.execute("SELECT material, qty, received FROM purchase_order WHERE id = ?", (order_id,)).fetchone()
+    row = db.execute("SELECT material, qty, received FROM purchase_order WHERE reference = ?", (reference,)).fetchone()
     if row is None:
-        raise KeyError(f"unknown purchase order {order_id}")
+        raise KeyError(f"unknown purchase order {reference!r}")
     material, qty, received = row
     if received is not None:
-        raise ValueError(f"purchase order {order_id} was already received on {received}")
+        raise ValueError(f"purchase order {reference!r} was already received on {received}")
     with db:
-        db.execute("UPDATE purchase_order SET received = ? WHERE id = ?", (date, order_id))
-        db.execute("UPDATE material SET received = received + ? WHERE id = ?", (qty, material))
-        db.execute(SUPPLIER_RECORD.format(orders="p.id = ?"), (order_id,))
+        _receive(db, reference, material, qty, date)
+
+
+def absorb(db: sqlite3.Connection, orders: Iterable[PurchaseOrder]) -> tuple[int, int]:
+    """Take orders from a source: add the ones not held, and deliver held ones the source shows received.
+
+    Returns how many were added and how many were delivered. Runs as one transaction.
+    """
+    materials = {m for (m,) in db.execute("SELECT id FROM material")}
+    added = delivered = 0
+    with db:
+        for order in orders:
+            held = db.execute("SELECT received FROM purchase_order WHERE reference = ?", (order.reference,)).fetchone()
+            if held is None:
+                if order.material not in materials:
+                    raise KeyError(f"purchase order {order.reference!r} is for unknown material {order.material!r}")
+                db.execute("INSERT INTO purchase_order VALUES (?, ?, ?, ?, ?, NULL)", order[:5])
+                added += 1
+            if order.received is not None and (held is None or held[0] is None):
+                _receive(db, order.reference, order.material, order.qty, order.received)
+                delivered += held is not None
+    return added, delivered
+
+
+def _receive(db: sqlite3.Connection, reference: str, material: str, qty: float, date: str) -> None:
+    db.execute("UPDATE purchase_order SET received = ? WHERE reference = ?", (date, reference))
+    db.execute("UPDATE material SET received = received + ? WHERE id = ?", (qty, material))
+    db.execute(SUPPLIER_RECORD.format(orders="p.reference = ?"), (reference,))
 
 
 def stock(db: sqlite3.Connection, where: str = "", args: tuple = ()) -> list[sqlite3.Row]:
@@ -144,8 +132,8 @@ def stock(db: sqlite3.Connection, where: str = "", args: tuple = ()) -> list[sql
 def open_orders(db: sqlite3.Connection, material: str | None = None) -> list[sqlite3.Row]:
     where, args = ("AND material = ?", (material,)) if material else ("", ())
     return db.execute(
-        f"SELECT id, material, ordered, promised, qty FROM purchase_order WHERE received IS NULL {where} "
-        "ORDER BY promised, id",
+        f"SELECT reference, material, ordered, promised, qty FROM purchase_order WHERE received IS NULL {where} "
+        "ORDER BY promised, reference",
         args,
     ).fetchall()
 

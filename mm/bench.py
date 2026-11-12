@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from mm import store, synth
-from mm.ingest_supplygraph import Flow
+from mm.records import Flow
 from mm.twin import Twin
 
 SIZES = [(40, 221), (500, 1095), (2000, 1095), (5000, 1460)]

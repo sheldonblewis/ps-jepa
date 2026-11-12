@@ -1,4 +1,4 @@
-"""The tool surfaces each arm of the eval gives the model: the twin, raw SQL, or both."""
+"""Tool surfaces over the twin: the three arms of the eval, and the full set served to clients."""
 
 import json
 import sqlite3
@@ -61,7 +61,29 @@ TWIN_TOOLS = [
     _tool("list_events", "Decisions logged in the model, oldest first.", {"limit": INT}),
 ]
 
-# Offered only for a twin built with supply data; the archived eval uses TWIN_TOOLS alone.
+# Beyond the eight tools the archived eval used: lookup by partial name, the simulation, and
+# read-only SQL for whatever the tools above do not cover.
+EXTRA_TOOLS = [
+    _tool(
+        "search",
+        "Find products, product groups, materials and suppliers whose name contains the text. Use it to turn "
+        "a partial or approximate name into the exact id the other tools need.",
+        {"text": STR},
+    ),
+    _tool(
+        "simulate",
+        "The projection under uncertainty: recent days are replayed at random over many paths. Returns the "
+        "chance of a shortfall and the largest extra order that stays in stock at the given service level.",
+        {"sku": STR, "extra_units": NUM, "due_in_days": INT, "horizon_days": INT, "service_level": NUM},
+    ),
+    _tool(
+        "run_sql",
+        "Run a read-only SQLite query on the model's own tables, for questions no other tool answers. "
+        "Start with: SELECT name, sql FROM sqlite_master. Returns at most 300 rows.",
+        {"query": STR},
+    ),
+]
+
 SUPPLY_TOOLS = [
     _tool(
         "get_material",
@@ -135,11 +157,29 @@ class TwinTools:
         raise KeyError(f"unknown tool {name}")
 
 
-class SupplyTools(TwinTools):
-    tools = TWIN_TOOLS + SUPPLY_TOOLS
+class Workbench(TwinTools):
+    """Everything a twin can answer: the eval's tools, the extras, and supply tools if it has materials."""
+
+    def __init__(self, path: Path, actor: str):
+        super().__init__(path, actor)
+        self.ro = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        supplied = self.twin.db.execute("SELECT EXISTS (SELECT 1 FROM material)").fetchone()[0]
+        self.tools = TWIN_TOOLS + EXTRA_TOOLS + (SUPPLY_TOOLS if supplied else [])
 
     def call(self, name: str, args: Args) -> Any:
         t = self.twin
+        if name == "search":
+            return t.search(args["text"])
+        if name == "simulate":
+            return t.simulate(
+                args["sku"],
+                max(1, args["horizon_days"]),
+                args["extra_units"],
+                args["due_in_days"] or None,
+                service_level=args["service_level"],
+            )
+        if name == "run_sql":
+            return _query(self.ro, args["query"])
         if name == "get_material":
             return t.material(args["material"])
         if name == "get_supplier":
@@ -149,6 +189,15 @@ class SupplyTools(TwinTools):
         if name == "get_capital":
             return t.capital()
         return super().call(name, args)
+
+
+def _query(db: sqlite3.Connection, query: str) -> Args:
+    cursor = db.execute(query)
+    rows = cursor.fetchmany(MAX_ROWS + 1)
+    out = {"columns": [d[0] for d in cursor.description or []], "rows": rows[:MAX_ROWS]}
+    if len(rows) > MAX_ROWS:
+        out["truncated"] = True
+    return out
 
 
 class RawTools:
@@ -172,12 +221,7 @@ class RawTools:
             cur = self.ro.execute(f'SELECT * FROM "{args["table"]}" LIMIT 3')
             return {"columns": [d[0] for d in cur.description], "first_rows": cur.fetchall()}
         if name == "run_sql":
-            cur = self.ro.execute(args["query"])
-            rows = cur.fetchmany(MAX_ROWS + 1)
-            out = {"columns": [d[0] for d in cur.description or []], "rows": rows[:MAX_ROWS]}
-            if len(rows) > MAX_ROWS:
-                out["truncated"] = True
-            return out
+            return _query(self.ro, args["query"])
         if name == "read_log":
             rows = self.ro.execute("SELECT recorded_at, author, text FROM notes ORDER BY id").fetchall()
             return rows[-args["limit"] :] if args["limit"] else rows

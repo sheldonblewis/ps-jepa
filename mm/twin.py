@@ -15,9 +15,8 @@ from typing import Any
 import numpy as np
 
 from mm import store, upstream
-from mm.ingest_supplygraph import Flow
+from mm.records import Flow, PurchaseOrder
 from mm.store import WINDOW_DAYS
-from mm.upstream import PurchaseOrder
 
 EVENT_KINDS = ("accept_order", "production_change", "downtime", "note")
 DEFAULT_PATHS = 2000
@@ -241,6 +240,21 @@ class Twin:
             "max_extra_units_at_service_level": round(float(np.quantile(limits, 1 - service_level)), 1),
         }
 
+    def search(self, text: str, limit: int = 20) -> dict[str, list[dict[str, Any]]]:
+        """Products, groups, materials and suppliers whose id or attributes contain `text`."""
+        like = (f"%{text}%",)
+        lookups = {
+            "products": ("SELECT id AS sku, grp AS 'group', subgroup FROM sku WHERE id LIKE ?1 OR subgroup LIKE ?1"),
+            "groups": "SELECT grp AS 'group', COUNT(*) AS products FROM sku WHERE grp LIKE ?1 GROUP BY grp",
+            "materials": "SELECT id AS material, supplier FROM material WHERE id LIKE ?1",
+            "suppliers": "SELECT id AS supplier, spend_area FROM supplier WHERE id LIKE ?1 OR spend_area LIKE ?1",
+        }
+        found = {
+            kind: [dict(r) for r in self.db.execute(f"{sql} ORDER BY 1 LIMIT {int(limit)}", like)]
+            for kind, sql in lookups.items()
+        }
+        return {kind: rows for kind, rows in found.items() if rows}
+
     def _use(self, material_id: str) -> tuple[float, list[str]]:
         """Planned daily use of a material, and the products that use it."""
         needs = self.db.execute("SELECT sku, qty FROM bom WHERE material = ? ORDER BY sku", (material_id,)).fetchall()
@@ -260,7 +274,7 @@ class Twin:
             "stock_value": round(row["on_hand"] * row["unit_cost"], 2),
             "open_orders": [
                 {
-                    "order": o["id"],
+                    "order": o["reference"],
                     "units": o["qty"],
                     "promised": o["promised"],
                     "days_overdue": max(0, (today - date.fromisoformat(o["promised"])).days),
@@ -361,11 +375,11 @@ class Twin:
             ),
         }
 
-    def place_order(self, material_id: str, qty: float, promised: str) -> int:
-        return upstream.place_order(self.db, PurchaseOrder(material_id, self.meta("as_of"), promised, qty))
+    def place_order(self, reference: str, material_id: str, qty: float, promised: str) -> None:
+        upstream.place_order(self.db, PurchaseOrder(reference, material_id, self.meta("as_of"), promised, qty))
 
-    def receive(self, order_id: int, date: str | None = None) -> None:
-        upstream.receive(self.db, order_id, date or self.meta("as_of"))
+    def receive(self, reference: str, date: str | None = None) -> None:
+        upstream.receive(self.db, reference, date or self.meta("as_of"))
 
     def record(self, kind: str, payload: dict[str, Any], actor: str, note: str = "") -> dict[str, Any]:
         if kind not in EVENT_KINDS:

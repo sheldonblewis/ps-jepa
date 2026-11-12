@@ -1,8 +1,7 @@
 import pytest
 
 from mm import paint, store, twin, upstream
-from mm.ingest_supplygraph import Canonical, Flow
-from mm.upstream import Material, PurchaseOrder, Requirement, Supplier, Upstream
+from mm.records import Canonical, Flow, Material, PurchaseOrder, Requirement, Supplier, Upstream
 
 from .conftest import day
 
@@ -28,8 +27,8 @@ def plant(tmp_path):
         materials=[Material("M1", "S1", 3.0, 15, 7000), Material("M2", "S2", 0.5, 5, 100_000)],
         bom=[Requirement("X", "M1", 2), Requirement("Y", "M2", 1)],
         orders=[
-            PurchaseOrder("M1", day(2), day(10), 1000, received=day(13)),
-            PurchaseOrder("M1", day(20), "2024-02-04", 3000),
+            PurchaseOrder("PO1", "M1", day(2), day(10), 1000, received=day(13)),
+            PurchaseOrder("PO2", "M1", day(20), "2024-02-04", 3000),
         ],
         conversion_cost={"X": 4.0, "Y": 1.0},
     )
@@ -61,21 +60,22 @@ def test_production_draws_down_materials(plant):
 
 
 def test_receiving_an_order_adds_stock_and_updates_the_record(plant):
-    (order,) = plant.material("M1")["open_orders"]
-    plant.receive(order["order"], "2024-02-06")
+    plant.receive("PO2", "2024-02-06")
     assert plant.material("M1")["on_hand_units"] == 5000
     assert plant.material("M1")["open_orders"] == []
     assert plant.supplier("S1")["orders_received"] == 2
     assert plant.supplier("S1")["avg_days_late_when_late"] == 2.5
     with pytest.raises(ValueError):
-        plant.receive(order["order"], "2024-02-07")
+        plant.receive("PO2", "2024-02-07")
 
 
 def test_placing_an_order(plant):
-    number = plant.place_order("M2", 500, "2024-02-05")
-    assert [o["order"] for o in plant.material("M2")["open_orders"]] == [number]
+    plant.place_order("PO3", "M2", 500, "2024-02-05")
+    assert [o["order"] for o in plant.material("M2")["open_orders"]] == ["PO3"]
     with pytest.raises(KeyError):
-        plant.place_order("nope", 1, "2024-02-05")
+        plant.place_order("PO4", "nope", 1, "2024-02-05")
+    with pytest.raises(ValueError):
+        plant.place_order("PO3", "M2", 1, "2024-02-05")
 
 
 def test_no_delay_changes_nothing(plant):
@@ -163,12 +163,12 @@ def test_every_paint_supplier_can_be_delayed(paints):
         assert all(p["output_lost_units"] > 0 for p in result["products_affected"])
 
 
-def test_supply_tools_answer_through_the_tool_interface(paints, tmp_path):
-    from mm.tools import SupplyTools, run_tool
+def test_supply_tools_answer_through_the_tool_interface(paints):
+    from mm.tools import Workbench, run_tool
 
     _, model = paints
     path = model.db.execute("PRAGMA database_list").fetchone()["file"]
-    arm = SupplyTools(path, "tester")
+    arm = Workbench(path, "tester")
     (supplier,) = model.db.execute("SELECT id FROM supplier LIMIT 1").fetchone()
     for name, args in [
         ("get_capital", {}),

@@ -1,7 +1,7 @@
 import pytest
 
 from mm import build, ingest_supplygraph, store, twin
-from mm.ingest_supplygraph import Canonical, Flow
+from mm.records import Canonical, Flow
 
 
 def day(n):
