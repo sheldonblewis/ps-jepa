@@ -2,11 +2,14 @@
 
 A persistent model of one manufacturer, built from its operational data, kept current as new data arrives, and queried by an LLM through tools. Plus an eval of whether that beats giving the LLM the same data as raw tables.
 
-The model holds stock, backlog, capacity, suppliers, materials, purchase orders and a shared decision log. It answers questions like:
+The model holds stock, backlog, capacity, suppliers, materials, purchase orders and a shared decision log: the present in full, and the past in the form later decisions need. It answers questions like:
 
 - "Can we take this order?" with a day-by-day projection.
 - "How sure are we?" with a Monte Carlo simulation over recent days.
 - "This supplier is two weeks late: what runs short, and when?" by stepping the whole company forward.
+- "Who supplied this in March, at what cost, and where was our money then?" from dated facts and monthly summaries.
+
+![dashboard](docs/dashboard.jpg)
 
 ## Use
 
@@ -14,11 +17,25 @@ The model holds stock, backlog, capacity, suppliers, materials, purchase orders 
 python -m mm build  exports/ twin.db     # first load, from a directory of CSV exports
 python -m mm update exports/ twin.db     # apply whatever is new; safe to run on a schedule
 python -m mm serve  twin.db              # tools for any MCP client
+python -m mm ui     twin.db              # a read-only dashboard at http://127.0.0.1:8321
 ```
 
 - **Build.** `mm/tables.py` reads six tables (products, flows, suppliers, materials, bill of materials, purchase orders); only the first two are required. A `mapping.toml` renames an export's own files and columns, and bad rows are reported by file and line.
-- **Update.** `mm/sync.py` applies only what the twin hasn't seen: new days, new products and materials, new orders, and deliveries of open orders. Running it twice changes nothing, and a test checks that building from 120 days and updating to 200 gives the same database as building from 200.
-- **Serve.** `mm/serve.py` exposes 15 tools over MCP: positions, projections, simulation, supplier what-ifs, money tied up, search by partial name, logged decisions, and read-only SQL for whatever the tools don't cover.
+- **Update.** `mm/sync.py` applies only what the twin hasn't seen: new days, new products and materials, new orders, deliveries of open orders, and facts that changed. Running it twice changes nothing, and a test checks that building from 120 days and updating to 200 gives the same database as building from 200.
+- **Serve.** `mm/serve.py` exposes 20 tools over MCP: positions today or on a past day, projections, simulation, supplier what-ifs, money tied up, history, what changed, search by partial name, logged decisions, and read-only SQL for whatever the tools don't cover.
+- **Look.** `mm/dashboard.py` serves one static page over the same methods the tools use: money by month and by supplier, cover, supplier records, shortages, a delay slider, and any product as of any past day.
+
+## Time
+
+A model that stores one value per fact treats whatever it saw last as always having been true. This one doesn't.
+
+- **Facts that change keep their past.** A material's supplier, cost and lead time, a recipe quantity, and a product's group each have one current value; when an update brings a different one, the old value moves to `superseded` with the first and last day it held and the moment the twin learned of the change.
+- **A change applies from then on.** A new recipe quantity freezes what the old one used, so material stock is not restated. A purchase order keeps the supplier it was placed with, so a switch leaves the old supplier's record and open orders intact.
+- **The past is summarised by month.** One row per product, material and supplier per month, plus the spells when a material had less than a day's use on hand. Running totals at each month end make any past day recoverable from that month's flows alone, so `position(sku, as_of=...)` is exact without scanning history.
+- **Money over time.** Materials, finished goods and open orders at each month end, split by supplier and product group.
+- **Decisions have a lifecycle.** An accepted order counts in the backlog from the day it is logged until it is closed as booked or cancelled, and a past day sees only the orders open on that day.
+
+The summaries are computed separately from the live balances, and a test checks that the latest month equals the live figures. One function builds a month, so the bulk build and the daily update cannot drift apart.
 
 ## Result
 
@@ -45,7 +62,7 @@ Per-type tables and every session's answer, tool calls and token usage are in [`
 
 - The raw arm was handed exact definitions of every metric. Where those aren't written down, raw SQL has to guess them. That case is untested and is the most useful next run.
 - One run per case, one model, one effort level.
-- The archived run predates the storage rewrite below. The tool surface and definitions are unchanged, and the outputs agree to within rounding; the eval covers the first 8 of the 15 tools, so `simulate` and the supply tools are untested by it.
+- The archived run predates the storage rewrite below. The tool surface and definitions are unchanged, and the outputs agree to within rounding; the eval covers the first 8 of the 20 tools, so `simulate` and the supply tools are untested by it.
 
 ## Scale
 
@@ -53,12 +70,12 @@ No query reads a SKU's history. Running totals and running minima are kept per S
 
 | flow rows | build | size | position | group | project | simulate (2,000 paths) | append a day |
 |---|---|---|---|---|---|---|---|
-| 8,840 | 0.1 s | <1 MB | 0.08 ms | 1.2 ms | 0.7 ms | 3.8 ms | 4 ms |
-| 547,500 | 4.6 s | 23 MB | 0.08 ms | 7.7 ms | 3.3 ms | 5.4 ms | 37 ms |
-| 2,190,000 | 18 s | 92 MB | 0.25 ms | 10 ms | 4.6 ms | 7.5 ms | 258 ms |
-| 7,300,000 | 69 s | 305 MB | 0.09 ms | 7.3 ms | 2.7 ms | 6.1 ms | 466 ms |
+| 8,840 | <0.1 s | 1 MB | 0.03 ms | 0.4 ms | 0.2 ms | 1.0 ms | 1 ms |
+| 547,500 | 2.3 s | 24 MB | 0.03 ms | 2.4 ms | 1.0 ms | 1.8 ms | 20 ms |
+| 2,190,000 | 9.7 s | 96 MB | 0.03 ms | 2.4 ms | 1.0 ms | 1.8 ms | 85 ms |
+| 7,300,000 | 32 s | 319 MB | 0.03 ms | 2.3 ms | 1.0 ms | 1.8 ms | 228 ms |
 
-Synthetic data (`mm/synth.py`), 250 SKUs per group, median of 50 calls, M4 laptop. Appending a day is linear in the number of SKUs. Reproduce with `python -m mm.bench`.
+Synthetic data (`mm/synth.py`), 250 SKUs per group, median of 50 calls, M4 laptop. Build and append include the monthly summaries. Appending a day is linear in the number of SKUs. Reproduce with `python -m mm.bench`.
 
 ## Supply
 
@@ -90,12 +107,13 @@ The simulated history is not evidence about any real company.
 
 - **`mm/records.py`**: the records every source is reduced to. `mm/tables.py`, `mm/ingest_supplygraph.py`, `mm/synth.py` and `mm/paint.py` all emit them, and nothing downstream knows which it was.
 - **`mm/store.py`**: SQLite schema, bulk build and `append_day`. Flows are staged and loaded in key order; balances come from one windowed pass. A test checks that appending days gives the same model as rebuilding from the full history.
-- **`mm/twin.py`**: positions, group capacity and load, `project`, `simulate`, the supply questions, and an append-only event log shared by decisions and data updates. Projection and simulation share one definition (`Plan`), evaluated on average rates or on sampled paths.
+- **`mm/history.py`**: superseded facts and monthly summaries. `mm/upstream.py`: suppliers, materials, recipes and orders.
+- **`mm/twin.py`**: positions, group capacity and load, `project`, `simulate`, the supply and history questions, and an append-only event log shared by decisions and data updates. Projection and simulation share one definition (`Plan`), evaluated on average rates or on sampled paths.
 - **Inferred values carry their basis.** Opening balances and capacity aren't in the data; each is stored with the rule that produced it.
 - **`eval/answer_key.py`** is a second implementation of the definitions, on the raw tables, sharing no code with `mm`. Tests assert the two agree.
 - **`eval/run.py`** gives each case a private copy of the database. Sessions within a case share nothing but that database, which is what the persistence cases test.
 
-Not production-grade yet: one SQLite file with a single writer, one site, history is never revised once a day is recorded, and the scale test is synthetic.
+Not production-grade yet: one SQLite file with a single writer, one site, a recorded day's flows are never revised, a change is dated to when the twin saw it rather than when it happened, and the scale test is synthetic and covers products only.
 
 ## Run
 
@@ -106,6 +124,7 @@ pytest
 python -m mm.paint exports/paint      # the paint manufacturer, as CSV exports
 python -m mm build exports/paint build/paint.db
 python -m mm show build/paint.db
+python -m mm ui build/paint.db
 
 python -m mm.build                    # twin and raw databases from the SupplyGraph files
 python -m eval.questions              # cases and expected answers
