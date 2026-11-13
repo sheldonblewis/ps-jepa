@@ -20,22 +20,9 @@ def fetch(twin, url):
     return status, json.loads(body) if kind == "application/json" else body
 
 
-def test_pages_are_served(twin):
-    for page in ("/", "/tables"):
-        status, body = fetch(twin, page)
-        assert status == 200 and b"<title>Manufacturer model</title>" in body
-
-
-def test_the_map_accounts_for_all_the_money(twin):
-    """Every month's suppliers, materials and products line up, and the latest month sums to the live figures."""
-    flows = fetch(twin, "/api/flows")[1]
-    latest, live = flows["by_month"][flows["months"][-1]], twin.capital()
-    assert len(latest["material_value"]) == len(flows["materials"]) == 198
-    assert sum(latest["material_value"]) == pytest.approx(live["materials_on_hand"], rel=1e-3)
-    assert sum(latest["product_value"]) == pytest.approx(live["finished_goods"], rel=1e-3)
-    assert sum(latest["on_order"]) == pytest.approx(live["open_purchase_orders"], rel=1e-3)
-    assert all(0 <= s < len(flows["suppliers"]) for s in latest["material_supplier"])
-    assert all(p < len(flows["products"]) and m < len(flows["materials"]) for p, m, _ in flows["recipe"])
+def test_page_is_served(twin):
+    status, body = fetch(twin, "/")
+    assert status == 200 and b"<title>Manufacturer model</title>" in body
 
 
 def test_overview_agrees_with_the_twin(twin):

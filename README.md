@@ -9,23 +9,19 @@ The model holds stock, backlog, capacity, suppliers, materials, purchase orders 
 - "This supplier is two weeks late: what runs short, and when?" by stepping the whole company forward.
 - "Who supplied this in March, at what cost, and where was our money then?" from dated facts and monthly summaries.
 
-![dashboard](docs/dashboard.jpg)
-
 ## Use
 
 ```
 python -m mm build  exports/ twin.db     # first load, from a directory of CSV exports
 python -m mm update exports/ twin.db     # apply whatever is new; safe to run on a schedule
 python -m mm serve  twin.db              # tools for any MCP client
-python -m mm ui     twin.db              # a map of where the money sits, at http://127.0.0.1:8321
+python -m mm ui     twin.db              # tables and charts, at http://127.0.0.1:8321
 ```
 
 - **Build.** `mm/tables.py` reads six tables (products, flows, suppliers, materials, bill of materials, purchase orders); only the first two are required. A `mapping.toml` renames an export's own files and columns, and bad rows are reported by file and line.
 - **Update.** `mm/sync.py` applies only what the twin hasn't seen: new days, new products and materials, new orders, deliveries of open orders, and facts that changed. Running it twice changes nothing, and a test checks that building from 120 days and updating to 200 gives the same database as building from 200.
 - **Serve.** `mm/serve.py` exposes 20 tools over MCP: positions today or on a past day, projections, simulation, supplier what-ifs, money tied up, history, what changed, search by partial name, logged decisions, and read-only SQL for whatever the tools don't cover.
-- **Look.** `mm/dashboard.py` serves a map of the company's money: with each supplier, in each material, in each product, and the paths between them. Scrub or play through the months, hover to trace a path, click a supplier and drag to see what a delay would hit. `/tables` shows the same twin as tables and charts. Both are static pages over the same methods the tools use.
-
-![tracing one supplier](docs/trace.jpg)
+- **Look.** `mm/dashboard.py` serves one read-only page of tables and charts over the same methods the tools use.
 
 ## Time
 

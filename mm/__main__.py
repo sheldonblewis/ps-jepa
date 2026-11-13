@@ -4,7 +4,7 @@
     python -m mm update exports/ twin.db     # apply whatever is new; safe to run on a schedule
     python -m mm show   twin.db              # what the twin holds
     python -m mm serve  twin.db              # tools for an MCP client
-    python -m mm ui     twin.db              # a dashboard at http://127.0.0.1:8321
+    python -m mm ui     twin.db              # tables and charts at http://127.0.0.1:8321
 
 The layout of `exports/` is described in `mm/tables.py`.
 """
