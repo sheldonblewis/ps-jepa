@@ -100,7 +100,7 @@ def respond(twin: Twin, url: str) -> tuple[int, str, bytes]:
 
 
 def main(path: Path | str, port: int = PORT) -> None:
-    twin = Twin(path)
+    twin = Twin(path, readonly=True)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:

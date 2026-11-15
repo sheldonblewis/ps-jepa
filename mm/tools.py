@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from mm.database import connect
 from mm.twin import Twin
 
 Args = dict[str, Any]
@@ -191,7 +192,7 @@ class Workbench(TwinTools):
 
     def __init__(self, path: Path, actor: str):
         super().__init__(path, actor)
-        self.ro = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        self.ro = connect(path, readonly=True)
         supplied = self.twin.db.execute("SELECT EXISTS (SELECT 1 FROM material)").fetchone()[0]
         self.tools = TWIN_TOOLS + EXTRA_TOOLS + (SUPPLY_TOOLS if supplied else [])
 

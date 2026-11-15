@@ -18,19 +18,22 @@ from typing import Any
 
 import numpy as np
 
+from mm.database import transaction
 from mm.records import PurchaseOrder, Upstream
 
 SCHEMA = """
 CREATE TABLE supplier (id TEXT PRIMARY KEY, spend_area TEXT, orders_received INTEGER DEFAULT 0,
                        orders_late INTEGER DEFAULT 0, days_late REAL DEFAULT 0);
-CREATE TABLE material (id TEXT PRIMARY KEY, supplier TEXT, unit_cost REAL, lead_days INTEGER,
+CREATE TABLE material (id TEXT PRIMARY KEY, supplier TEXT REFERENCES supplier, unit_cost REAL, lead_days INTEGER,
                        opening_stock REAL, received REAL DEFAULT 0);
 CREATE INDEX material_supplier ON material (supplier);
-CREATE TABLE bom (sku TEXT, material TEXT, qty REAL, made_before REAL DEFAULT 0, used_before REAL DEFAULT 0,
+CREATE TABLE bom (sku TEXT REFERENCES sku, material TEXT REFERENCES material, qty REAL,
+                  made_before REAL DEFAULT 0, used_before REAL DEFAULT 0,
                   PRIMARY KEY (sku, material)) WITHOUT ROWID;
 CREATE INDEX bom_material ON bom (material);
-CREATE TABLE product_cost (sku TEXT PRIMARY KEY, conversion REAL) WITHOUT ROWID;
-CREATE TABLE purchase_order (reference TEXT PRIMARY KEY, material TEXT, supplier TEXT, ordered TEXT,
+CREATE TABLE product_cost (sku TEXT PRIMARY KEY REFERENCES sku, conversion REAL) WITHOUT ROWID;
+CREATE TABLE purchase_order (reference TEXT PRIMARY KEY, material TEXT REFERENCES material,
+                             supplier TEXT REFERENCES supplier, ordered TEXT,
                              promised TEXT, qty REAL, received TEXT);
 CREATE INDEX purchase_order_open ON purchase_order (material) WHERE received IS NULL;
 CREATE INDEX purchase_order_ordered ON purchase_order (ordered);
@@ -102,7 +105,7 @@ def place_order(db: sqlite3.Connection, order: PurchaseOrder) -> None:
         raise KeyError(f"unknown material {order.material!r}")
     if db.execute("SELECT 1 FROM purchase_order WHERE reference = ?", (order.reference,)).fetchone():
         raise ValueError(f"purchase order {order.reference!r} already exists")
-    with db:
+    with transaction(db):
         db.execute(PLACE, order._replace(received=None))
         if order.received is not None:
             _receive(db, order.reference, order.material, order.qty, order.received)
@@ -116,7 +119,7 @@ def receive(db: sqlite3.Connection, reference: str, date: str) -> None:
     material, qty, received = row
     if received is not None:
         raise ValueError(f"purchase order {reference!r} was already received on {received}")
-    with db:
+    with transaction(db):
         _receive(db, reference, material, qty, date)
 
 
@@ -129,7 +132,7 @@ def absorb(db: sqlite3.Connection, orders: Iterable[PurchaseOrder]) -> tuple[int
     materials = {m for (m,) in db.execute("SELECT id FROM material")}
     added = delivered = 0
     earliest: str | None = None
-    with db:
+    with transaction(db):
         for order in orders:
             held = db.execute("SELECT received FROM purchase_order WHERE reference = ?", (order.reference,)).fetchone()
             if held is None:

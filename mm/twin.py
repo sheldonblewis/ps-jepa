@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 
 from mm import history, store, upstream
+from mm.database import connect, transaction
 from mm.plan import Plan
 from mm.records import Flow, PurchaseOrder
 from mm.store import WINDOW_DAYS
@@ -53,8 +54,8 @@ PRODUCTION_RATES = "SELECT sku, AVG(production) AS production FROM flow WHERE da
 
 
 class Twin:
-    def __init__(self, path: Path | str):
-        self.db = sqlite3.connect(path)
+    def __init__(self, path: Path | str, *, readonly: bool = False):
+        self.db = connect(path, readonly=readonly)
         self.db.row_factory = sqlite3.Row
 
     def close(self) -> None:
@@ -529,18 +530,18 @@ class Twin:
                 "to_day": int(payload["to_day"]),
                 "capacity_fraction": float(payload.get("capacity_fraction", 0.0)),
             }
-        cursor = self.db.execute(
-            "INSERT INTO event (recorded_at, actor, kind, payload, note, model_date) VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                datetime.now(UTC).isoformat(timespec="seconds"),
-                actor,
-                kind,
-                json.dumps(payload),
-                note,
-                self.meta("as_of"),
-            ),
-        )
-        self.db.commit()
+        with transaction(self.db):
+            cursor = self.db.execute(
+                "INSERT INTO event (recorded_at, actor, kind, payload, note, model_date) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    datetime.now(UTC).isoformat(timespec="seconds"),
+                    actor,
+                    kind,
+                    json.dumps(payload),
+                    note,
+                    self.meta("as_of"),
+                ),
+            )
         return {"event_id": cursor.lastrowid, "kind": kind, "payload": payload}
 
     def overview(self) -> dict[str, Any]:

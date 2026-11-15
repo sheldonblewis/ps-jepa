@@ -11,10 +11,9 @@ The layout of `exports/` is described in `mm/tables.py`.
 
 import argparse
 import json
-import sqlite3
 from pathlib import Path
 
-from mm import dashboard, store, sync, tables
+from mm import dashboard, database, store, sync, tables
 from mm.twin import Twin
 
 
@@ -37,7 +36,7 @@ def main(argv: list[str] | None = None) -> None:
         parser.error(f"{args.twin} does not exist; use `build` first")
 
     if args.command == "update":
-        db = sqlite3.connect(args.twin)
+        db = database.connect(args.twin)
         print(json.dumps(sync.update(db, tables.read(args.source)), indent=2))
         db.close()
     elif args.command == "serve":

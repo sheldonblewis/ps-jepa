@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from mm import history, upstream
+from mm.database import SCHEMA_VERSION, connect, transaction
 from mm.records import Canonical, Flow
 
 WINDOW_DAYS = 28
@@ -21,8 +22,10 @@ CAPACITY_BASIS = (
     "true capacity not in source data"
 )
 
+# The build writes a file nobody else has open yet, so it skips the journal; if it fails, the
+# file is discarded and built again. Afterwards the twin switches to WAL for shared use.
 BULK_LOAD = "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;"
-DURABLE = "PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL;"
+DURABLE = f"PRAGMA journal_mode = WAL; PRAGMA user_version = {SCHEMA_VERSION};"
 
 SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
@@ -30,9 +33,10 @@ CREATE TABLE sku (id TEXT PRIMARY KEY, source_column TEXT, grp TEXT, subgroup TE
 CREATE INDEX sku_grp ON sku (grp);
 CREATE TABLE location (sku TEXT, plant TEXT, storage TEXT);
 CREATE TABLE day (date TEXT PRIMARY KEY) WITHOUT ROWID;
-CREATE TABLE flow (sku TEXT, date TEXT, production REAL, factory_issue REAL, delivery REAL, sales_order REAL,
+CREATE TABLE flow (sku TEXT REFERENCES sku, date TEXT REFERENCES day,
+                   production REAL, factory_issue REAL, delivery REAL, sales_order REAL,
                    PRIMARY KEY (sku, date)) WITHOUT ROWID;
-CREATE TABLE balance (sku TEXT PRIMARY KEY, made REAL, issued REAL, delivered REAL, ordered REAL,
+CREATE TABLE balance (sku TEXT PRIMARY KEY REFERENCES sku, made REAL, issued REAL, delivered REAL, ordered REAL,
                       factory_low REAL, storage_low REAL, backlog_low REAL) WITHOUT ROWID;
 CREATE TABLE group_day (grp TEXT, date TEXT, tons REAL, PRIMARY KEY (grp, date)) WITHOUT ROWID;
 CREATE TABLE assumption (key TEXT PRIMARY KEY, value REAL, basis TEXT);
@@ -95,18 +99,25 @@ UNION ALL SELECT 'opening_backlog:' || sku, -backlog_low, :basis FROM balance
 
 def build(canonical: Canonical, path: Path | str) -> sqlite3.Connection:
     """Create the database at `path` from canonical records. Flows may be a generator."""
-    db = sqlite3.connect(path)
+    db = connect(path, new=True)
     db.executescript(BULK_LOAD + SCHEMA + upstream.SCHEMA + history.SCHEMA + history.UNIT_VALUE)
+    with transaction(db):
+        _load(db, canonical)
+    db.executescript(DURABLE)
+    return db
+
+
+def _load(db: sqlite3.Connection, canonical: Canonical) -> None:
     db.executemany("INSERT INTO sku VALUES (:id, :source_column, :group, :subgroup, :ton_per_unit)", canonical.skus)
     db.executemany("INSERT INTO location VALUES (:sku, :plant, :storage)", canonical.locations)
     # Rows arrive in date order but are stored by SKU; staging them and loading sorted keeps the
     # build sequential instead of scattering writes across the table.
     db.execute("CREATE TEMP TABLE staged (sku, date, production, factory_issue, delivery, sales_order)")
     db.executemany("INSERT INTO staged VALUES (?, ?, ?, ?, ?, ?)", canonical.flows)
+    db.execute("INSERT INTO day SELECT DISTINCT date FROM staged ORDER BY date")
     db.execute("INSERT INTO flow SELECT * FROM staged ORDER BY sku, date")
     db.execute("DROP TABLE staged")
     db.executemany("INSERT INTO data_issue VALUES (?)", [(issue,) for issue in canonical.data_issues])
-    db.execute("INSERT INTO day SELECT DISTINCT date FROM flow")
     db.execute(BALANCES)
     db.execute("INSERT INTO group_day " + GROUP_TONS)
     first, last = db.execute("SELECT MIN(date), MAX(date) FROM day").fetchone()
@@ -118,9 +129,6 @@ def build(canonical: Canonical, path: Path | str) -> sqlite3.Connection:
     if canonical.upstream:
         upstream.load(db, canonical.upstream)
     history.summarise_from(db)
-    db.commit()
-    db.executescript(DURABLE)
-    return db
 
 
 def append_day(db: sqlite3.Connection, date: str, flows: Iterable[Flow]) -> None:
@@ -138,7 +146,7 @@ def append_day(db: sqlite3.Connection, date: str, flows: Iterable[Flow]) -> None
     if wrong := [flow.sku for flow in given.values() if flow.date != date]:
         raise ValueError(f"flows dated other than {date}: {wrong[:5]}")
     records = [(given.get(sku) or Flow(sku, date))._asdict() for sku in known]
-    with db:
+    with transaction(db):
         db.execute("INSERT INTO day VALUES (?)", (date,))
         db.executemany(
             "INSERT INTO flow VALUES (:sku, :date, :production, :factory_issue, :delivery, :sales_order)", records

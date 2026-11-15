@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from mm import history, store, upstream
+from mm.database import transaction
 from mm.records import Canonical, Flow, Upstream
 
 ACTOR = "sync"
@@ -28,12 +29,19 @@ MATERIAL_FACTS = ("supplier", "unit_cost", "lead_days")
 
 
 def update(db: sqlite3.Connection, canonical: Canonical) -> dict[str, Any]:
-    """Apply what is new in `canonical` and log a summary of it in the event log."""
+    """Apply what is new in `canonical` and log a summary of it in the event log.
+
+    The whole update is one transaction: if any part of it fails, the twin is left as it was.
+    """
+    with transaction(db):
+        return _update(db, canonical)
+
+
+def _update(db: sqlite3.Connection, canonical: Canonical) -> dict[str, Any]:
     (as_of,) = db.execute("SELECT value FROM meta WHERE key = 'as_of'").fetchone()
-    with db:
-        summary = _products(db, canonical, as_of)
-        if canonical.upstream:
-            summary |= _supply(db, canonical.upstream, as_of)
+    summary = _products(db, canonical, as_of)
+    if canonical.upstream:
+        summary |= _supply(db, canonical.upstream, as_of)
 
     days: dict[str, list[Flow]] = defaultdict(list)
     for flow in canonical.flows:
@@ -49,19 +57,12 @@ def update(db: sqlite3.Connection, canonical: Canonical) -> dict[str, Any]:
         summary |= {"orders": added, "deliveries": delivered}
     summary["through"] = max(days, default=as_of)
     if any(value for key, value in summary.items() if key != "through"):
-        with db:
-            # Months were summarised as their days arrived, before these orders were known.
-            history.summarise_from(db, (stale or summary["through"])[:7])
-            db.execute(
-                "INSERT INTO event (recorded_at, actor, kind, payload, note, model_date) VALUES (?, ?, ?, ?, '', ?)",
-                (
-                    datetime.now(UTC).isoformat(timespec="seconds"),
-                    ACTOR,
-                    EVENT,
-                    json.dumps(summary),
-                    summary["through"],
-                ),
-            )
+        # Months were summarised as their days arrived, before these orders were known.
+        history.summarise_from(db, (stale or summary["through"])[:7])
+        db.execute(
+            "INSERT INTO event (recorded_at, actor, kind, payload, note, model_date) VALUES (?, ?, ?, ?, '', ?)",
+            (datetime.now(UTC).isoformat(timespec="seconds"), ACTOR, EVENT, json.dumps(summary), summary["through"]),
+        )
     return summary
 
 
