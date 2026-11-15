@@ -9,8 +9,9 @@ A fact that differs from what the twin holds (a material's supplier, cost or lea
 quantity, a product's group or making cost) is treated as a change from now on, not a correction
 of the past: the old value is kept in `superseded` with the days it held.
 
-Flows are not revised: a changed figure for a day already recorded is ignored. A day is taken as
-complete the first time it appears, so a source should hold closed days only.
+`update` never revises a day already recorded, so it can be pointed at a full re-export.
+Corrections to past days go through `restate`, which is asked for explicitly with the range of
+days to re-read.
 """
 
 import json
@@ -63,6 +64,19 @@ def _update(db: sqlite3.Connection, canonical: Canonical) -> dict[str, Any]:
             "INSERT INTO event (recorded_at, actor, kind, payload, note, model_date) VALUES (?, ?, ?, ?, '', ?)",
             (datetime.now(UTC).isoformat(timespec="seconds"), ACTOR, EVENT, json.dumps(summary), summary["through"]),
         )
+    return summary
+
+
+def restate(db: sqlite3.Connection, canonical: Canonical) -> dict[str, Any]:
+    """Replace the recorded days that `canonical` covers with its figures, and log what changed."""
+    with transaction(db):
+        summary = store.restate(db, canonical.flows)
+        if summary["rows"]:
+            db.execute(
+                "INSERT INTO event (recorded_at, actor, kind, payload, note, model_date) "
+                "VALUES (?, ?, 'restate', ?, '', (SELECT value FROM meta WHERE key = 'as_of'))",
+                (datetime.now(UTC).isoformat(timespec="seconds"), ACTOR, json.dumps(summary)),
+            )
     return summary
 
 

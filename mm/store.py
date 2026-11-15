@@ -9,6 +9,7 @@ and updated in place when a new day arrives, as is the current month's summary (
 import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 from mm import history, upstream
 from mm.database import SCHEMA_VERSION, connect, transaction
@@ -58,6 +59,7 @@ FROM (
            SUM(factory_issue - delivery) OVER history AS storage_run,
            SUM(sales_order - delivery) OVER history AS backlog_run
     FROM flow
+    {where}
     WINDOW history AS (PARTITION BY sku ORDER BY date)
 )
 GROUP BY sku
@@ -89,6 +91,19 @@ FROM sku s CROSS JOIN flow f ON f.sku = s.id AND f.date = :date
 GROUP BY s.grp
 """
 
+# Rows of the days being restated whose figures differ from what is recorded.
+CHANGED = """
+CREATE TEMP TABLE changed AS
+SELECT f.sku, f.date, COALESCE(c.production, 0) AS production, COALESCE(c.factory_issue, 0) AS factory_issue,
+       COALESCE(c.delivery, 0) AS delivery, COALESCE(c.sales_order, 0) AS sales_order
+FROM flow f
+JOIN (SELECT DISTINCT date FROM temp.corrected) d ON d.date = f.date
+LEFT JOIN temp.corrected c ON c.sku = f.sku AND c.date = f.date
+WHERE (f.production, f.factory_issue, f.delivery, f.sales_order)
+      IS NOT (COALESCE(c.production, 0), COALESCE(c.factory_issue, 0), COALESCE(c.delivery, 0),
+              COALESCE(c.sales_order, 0))
+"""
+
 OPENINGS = """
 INSERT OR REPLACE INTO assumption
 SELECT 'opening_factory_stock:' || sku, -factory_low, :basis FROM balance
@@ -118,7 +133,7 @@ def _load(db: sqlite3.Connection, canonical: Canonical) -> None:
     db.execute("INSERT INTO flow SELECT * FROM staged ORDER BY sku, date")
     db.execute("DROP TABLE staged")
     db.executemany("INSERT INTO data_issue VALUES (?)", [(issue,) for issue in canonical.data_issues])
-    db.execute(BALANCES)
+    db.execute(BALANCES.format(where=""))
     db.execute("INSERT INTO group_day " + GROUP_TONS)
     first, last = db.execute("SELECT MIN(date), MAX(date) FROM day").fetchone()
     db.executemany(
@@ -156,6 +171,53 @@ def append_day(db: sqlite3.Connection, date: str, flows: Iterable[Flow]) -> None
         db.execute("UPDATE meta SET value = ? WHERE key = 'as_of'", (date,))
         _refresh_assumptions(db)
         history.summarise(db, date[:7])
+
+
+def restate(db: sqlite3.Connection, flows: Iterable[Flow]) -> dict[str, Any]:
+    """Replace recorded days with corrected figures and bring every derived table back in line.
+
+    Each day present in `flows` replaces that day as recorded; as when a day is first appended, a
+    SKU missing from it is taken as zero. Balances are recomputed for the SKUs whose figures
+    changed, group output for the days that changed, and monthly summaries from the first of them.
+    A recipe quantity that changed after a restated day keeps the use it had already frozen.
+    """
+    first, as_of = db.execute(
+        "SELECT (SELECT value FROM meta WHERE key = 'history_start'), (SELECT value FROM meta WHERE key = 'as_of')"
+    ).fetchone()
+    with transaction(db):
+        db.execute(
+            "CREATE TEMP TABLE corrected (sku, date, production, factory_issue, delivery, sales_order, "
+            "PRIMARY KEY (sku, date))"
+        )
+        db.executemany("INSERT OR REPLACE INTO corrected VALUES (?, ?, ?, ?, ?, ?)", flows)
+        outside, unknown = db.execute(
+            "SELECT (SELECT MIN(date) FROM corrected WHERE date NOT BETWEEN ?1 AND ?2), "
+            "       (SELECT MIN(sku) FROM corrected WHERE sku NOT IN (SELECT id FROM sku))",
+            (first, as_of),
+        ).fetchone()
+        if outside:
+            raise ValueError(f"{outside} is not a recorded day; only days from {first} to {as_of} can be restated")
+        if unknown:
+            raise KeyError(f"unknown SKU {unknown!r}")
+        db.execute(CHANGED)
+        db.execute(
+            "UPDATE flow SET production = c.production, factory_issue = c.factory_issue, delivery = c.delivery, "
+            "sales_order = c.sales_order FROM temp.changed c WHERE c.sku = flow.sku AND c.date = flow.date"
+        )
+        touched = "WHERE sku IN (SELECT sku FROM temp.changed)"
+        db.execute(f"DELETE FROM balance {touched}")
+        db.execute(BALANCES.format(where=touched))
+        days = [d for (d,) in db.execute("SELECT DISTINCT date FROM temp.changed ORDER BY date")]
+        db.execute("DELETE FROM group_day WHERE date IN (SELECT date FROM temp.changed)")
+        for day in days:
+            db.execute("INSERT INTO group_day " + GROUP_TONS_ON, {"date": day})
+        if days:
+            _refresh_assumptions(db)
+            history.summarise_from(db, days[0][:7])
+        rows, skus = db.execute("SELECT COUNT(*), COUNT(DISTINCT sku) FROM temp.changed").fetchone()
+        for table in ("corrected", "changed"):
+            db.execute(f"DROP TABLE temp.{table}")
+    return {"rows": rows, "products": skus, "days": len(days), "first_day": days[0] if days else None}
 
 
 def _refresh_assumptions(db: sqlite3.Connection) -> None:
