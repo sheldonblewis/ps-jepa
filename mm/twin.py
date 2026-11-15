@@ -50,9 +50,6 @@ ORDER BY s.id
 """
 
 
-PRODUCTION_RATES = "SELECT sku, AVG(production) AS production FROM flow WHERE date >= ? GROUP BY sku"
-
-
 class Twin:
     def __init__(self, path: Path | str, *, readonly: bool = False):
         self.db = connect(path, readonly=readonly)
@@ -306,10 +303,17 @@ class Twin:
         """Planned daily use of each material at recent production rates, and the products that use it."""
         found: dict[str, tuple[float, list[str]]] = {m: (0.0, []) for m in materials}
         marks = ", ".join("?" * len(materials))
+        # Rates only for the products that use these materials, each read through the (sku, date) key.
         rows = self.db.execute(
-            f"SELECT b.material, b.sku, b.qty * r.production FROM bom b JOIN ({PRODUCTION_RATES}) r ON r.sku = b.sku "
-            f"WHERE b.material IN ({marks}) ORDER BY b.material, b.sku",
-            (self._window_start(), *materials),
+            f"""
+            WITH used AS (SELECT sku, material, qty FROM bom WHERE material IN ({marks})),
+                 rates AS (SELECT f.sku, AVG(f.production) AS production
+                           FROM (SELECT DISTINCT sku FROM used) u CROSS JOIN flow f ON f.sku = u.sku AND f.date >= ?
+                           GROUP BY f.sku)
+            SELECT used.material, used.sku, used.qty * rates.production
+            FROM used JOIN rates ON rates.sku = used.sku ORDER BY used.material, used.sku
+            """,
+            (*materials, self._window_start()),
         )
         for material, sku, use in rows:
             total, products = found[material]

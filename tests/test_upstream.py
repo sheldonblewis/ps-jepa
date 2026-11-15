@@ -198,3 +198,17 @@ def test_supplier_material_use_matches_one_at_a_time(paints):
             alone["planned_daily_use_units"],
             alone["used_by"],
         )
+
+
+def test_synthetic_supply_builds_and_answers(tmp_path):
+    """The load-test generator's supply side is consistent enough for every supply question."""
+    from mm import synth
+
+    data = synth.generate(30, 90, materials=120)
+    store.build(data, tmp_path / "twin.db").close()
+    model = twin.Twin(tmp_path / "twin.db")
+    (supplier,) = model.db.execute("SELECT id FROM supplier LIMIT 1").fetchone()
+    assert model.db.execute("SELECT COUNT(*) FROM material").fetchone()[0] == 120
+    assert model.supplier(supplier)["materials"]
+    assert model.supplier_delay(supplier, 20, horizon_days=30)["supplier"] == supplier
+    assert model.capital()["open_purchase_orders"] > 0

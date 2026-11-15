@@ -103,8 +103,9 @@ def load(db: sqlite3.Connection, upstream: Upstream) -> None:
     db.executemany("INSERT INTO product_cost VALUES (?, ?)", upstream.conversion_cost.items())
     db.executemany(PLACE, upstream.orders)
     db.execute(
-        "UPDATE material SET received = COALESCE("
-        "(SELECT SUM(qty) FROM purchase_order p WHERE p.material = material.id AND p.received IS NOT NULL), 0)"
+        "UPDATE material SET received = r.qty FROM ("
+        "    SELECT material, SUM(qty) AS qty FROM purchase_order WHERE received IS NOT NULL GROUP BY material"
+        ") r WHERE r.material = material.id"
     )
     db.execute(SUPPLIER_RECORD.format(orders="TRUE"))
 
