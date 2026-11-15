@@ -83,6 +83,16 @@ WHERE supplier.id = t.supplier
 """
 
 
+# Deliver every order in `temp.arriving`: date the order, add it to the material's receipts, and
+# count it in its supplier's record.
+ARRIVE = (
+    "UPDATE purchase_order SET received = a.received FROM temp.arriving a WHERE a.reference = purchase_order.reference",
+    "UPDATE material SET received = material.received + a.qty "
+    "FROM (SELECT material, SUM(qty) AS qty FROM temp.arriving GROUP BY material) a WHERE a.material = material.id",
+    SUPPLIER_RECORD.format(orders="p.reference IN (SELECT reference FROM temp.arriving)"),
+)
+
+
 def load(db: sqlite3.Connection, upstream: Upstream) -> None:
     db.executemany("INSERT INTO supplier (id, spend_area) VALUES (?, ?)", upstream.suppliers)
     db.executemany(
@@ -126,32 +136,53 @@ def receive(db: sqlite3.Connection, reference: str, date: str) -> None:
 def absorb(db: sqlite3.Connection, orders: Iterable[PurchaseOrder]) -> tuple[int, int, str | None]:
     """Take orders from a source: add the ones not held, and deliver held ones the source shows received.
 
-    Returns how many were added, how many were delivered, and the earliest date any of them
-    touched. Runs as one transaction.
+    The source is staged and applied with a few set-based statements, so a full re-export of a
+    million orders costs one pass rather than a lookup per order. Returns how many orders were
+    added, how many held orders were delivered, and the earliest date any of them touched.
     """
-    materials = {m for (m,) in db.execute("SELECT id FROM material")}
-    added = delivered = 0
-    earliest: str | None = None
     with transaction(db):
-        for order in orders:
-            held = db.execute("SELECT received FROM purchase_order WHERE reference = ?", (order.reference,)).fetchone()
-            if held is None:
-                if order.material not in materials:
-                    raise KeyError(f"purchase order {order.reference!r} is for unknown material {order.material!r}")
-                db.execute(PLACE, order._replace(received=None))
-                added += 1
-                earliest = min(earliest or order.ordered, order.ordered)
-            if order.received is not None and (held is None or held[0] is None):
-                _receive(db, order.reference, order.material, order.qty, order.received)
-                delivered += held is not None
-                earliest = min(earliest or order.received, order.received)
+        db.execute(
+            "CREATE TEMP TABLE incoming (reference TEXT PRIMARY KEY, material TEXT, ordered TEXT, promised TEXT, "
+            "qty REAL, received TEXT)"
+        )
+        db.executemany("INSERT OR REPLACE INTO incoming VALUES (?, ?, ?, ?, ?, ?)", orders)
+        unknown = db.execute(
+            "SELECT reference, material FROM incoming WHERE material NOT IN (SELECT id FROM material) LIMIT 1"
+        ).fetchone()
+        if unknown:
+            raise KeyError(f"purchase order {unknown[0]!r} is for unknown material {unknown[1]!r}")
+        db.execute(
+            "CREATE TEMP TABLE fresh AS SELECT reference, ordered FROM incoming "
+            "WHERE reference NOT IN (SELECT reference FROM purchase_order)"
+        )
+        db.execute(
+            "INSERT INTO purchase_order SELECT i.reference, i.material, m.supplier, i.ordered, i.promised, i.qty, NULL "
+            "FROM incoming i JOIN fresh USING (reference) JOIN material m ON m.id = i.material"
+        )
+        db.execute(
+            "CREATE TEMP TABLE arriving AS SELECT i.reference, i.received, p.material, p.qty FROM incoming i "
+            "JOIN purchase_order p USING (reference) WHERE i.received IS NOT NULL AND p.received IS NULL"
+        )
+        for statement in ARRIVE:
+            db.execute(statement)
+        added, delivered, earliest = db.execute(
+            "SELECT (SELECT COUNT(*) FROM fresh), "
+            "       (SELECT COUNT(*) FROM arriving WHERE reference NOT IN (SELECT reference FROM fresh)), "
+            "       MIN((SELECT MIN(ordered) FROM fresh), (SELECT MIN(received) FROM arriving))"
+        ).fetchone()
+        for table in ("incoming", "fresh", "arriving"):
+            db.execute(f"DROP TABLE temp.{table}")
     return added, delivered, earliest
 
 
 def _receive(db: sqlite3.Connection, reference: str, material: str, qty: float, date: str) -> None:
-    db.execute("UPDATE purchase_order SET received = ? WHERE reference = ?", (date, reference))
-    db.execute("UPDATE material SET received = received + ? WHERE id = ?", (qty, material))
-    db.execute(SUPPLIER_RECORD.format(orders="p.reference = ?"), (reference,))
+    db.execute(
+        "CREATE TEMP TABLE arriving AS SELECT ? AS reference, ? AS received, ? AS material, ? AS qty",
+        (reference, date, material, qty),
+    )
+    for statement in ARRIVE:
+        db.execute(statement)
+    db.execute("DROP TABLE temp.arriving")
 
 
 def stock(db: sqlite3.Connection, where: str = "", args: tuple = ()) -> list[sqlite3.Row]:

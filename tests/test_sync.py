@@ -1,3 +1,4 @@
+import json
 import re
 
 import pytest
@@ -133,3 +134,45 @@ def test_bad_rows_are_reported_with_file_and_line(tmp_path, flows, message):
     (tmp_path / "flows.csv").write_text(flows)
     with pytest.raises(ValueError, match=re.escape(message)):
         list(tables.read(tmp_path).flows)
+
+
+def partitioned(directory, canonical):
+    """Write a source with one flow file per day, as a daily ERP export would."""
+    tables.write(canonical, directory)
+    lines = (directory / "flows.csv").read_text().splitlines()
+    (directory / "flows.csv").unlink()
+    (directory / "flows").mkdir()
+    by_day = {}
+    for line in lines[1:]:
+        by_day.setdefault(line.split(",")[0], []).append(line)
+    for day, rows in by_day.items():
+        (directory / "flows" / f"{day}.csv").write_text("\n".join([lines[0], *rows]) + "\n")
+
+
+def test_partitioned_flows_build_the_same_twin(tmp_path):
+    partitioned(tmp_path / "parts", paint.generate(60))
+    store.build(tables.read(tmp_path / "parts"), tmp_path / "parts.db").close()
+    store.build(paint.generate(60), tmp_path / "direct.db").close()
+    assert contents(Twin(tmp_path / "parts.db")) == contents(Twin(tmp_path / "direct.db"))
+
+
+def test_reading_a_day_range_skips_files_named_outside_it(tmp_path):
+    partitioned(tmp_path / "parts", paint.generate(60))
+    (tmp_path / "parts" / "flows" / "2023-01-05.csv").write_text("not,a,valid,file\n")
+    days = {f.date for f in tables.read(tmp_path / "parts", first_day="2023-02-01").flows}
+    assert min(days) == "2023-02-01" and max(days) == "2023-03-01"
+    with pytest.raises(ValueError):
+        list(tables.read(tmp_path / "parts").flows)
+
+
+def test_command_line_update_reads_only_new_days(tmp_path, capsys):
+    from mm.__main__ import main
+
+    partitioned(tmp_path / "parts", paint.generate(90))
+    main(["build", str(tmp_path / "parts"), str(tmp_path / "twin.db")])
+    partitioned(tmp_path / "later", paint.generate(100))
+    for old in (tmp_path / "later" / "flows").glob("2023-01-*.csv"):
+        old.write_text("corrupt\n")
+    capsys.readouterr()
+    main(["update", str(tmp_path / "later"), str(tmp_path / "twin.db")])
+    assert json.loads(capsys.readouterr().out)["days"] == 10

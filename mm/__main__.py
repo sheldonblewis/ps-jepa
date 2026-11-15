@@ -11,6 +11,7 @@ The layout of `exports/` is described in `mm/tables.py`.
 
 import argparse
 import json
+from datetime import date, timedelta
 from pathlib import Path
 
 from mm import dashboard, database, store, sync, tables
@@ -37,7 +38,9 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.command == "update":
         db = database.connect(args.twin)
-        print(json.dumps(sync.update(db, tables.read(args.source)), indent=2))
+        (as_of,) = db.execute("SELECT value FROM meta WHERE key = 'as_of'").fetchone()
+        first = (date.fromisoformat(as_of) + timedelta(days=1)).isoformat()
+        print(json.dumps(sync.update(db, tables.read(args.source, first_day=first)), indent=2))
         db.close()
     elif args.command == "serve":
         try:
