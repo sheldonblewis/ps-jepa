@@ -31,8 +31,7 @@ GROUP BY s.id ORDER BY overdue_orders DESC, share_late DESC
 
 def overview(twin: Twin) -> dict[str, Any]:
     today = twin.meta("as_of")
-    products = [twin._report(p) | {"group": p["grp"]} for p in twin._everything()]
-    products.sort(key=lambda p: (p["days_of_cover"] is None, p["days_of_cover"] or 0))
+    products = twin.positions()
     company = twin.history("company", months=MONTHS)
     supplied = bool(twin.db.execute("SELECT EXISTS (SELECT 1 FROM material)").fetchone()[0])
     return {

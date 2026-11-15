@@ -12,10 +12,11 @@ decision needs:
   recoverable from that month's flows alone.
 
 `summarise` builds one month from that month's days and the month before, so the bulk build and
-the daily update run the same code.
+the daily update run the same code. The queries at the end read these tables back for the twin.
 """
 
 import sqlite3
+from bisect import bisect_left
 from datetime import UTC, datetime
 from typing import Any
 
@@ -110,16 +111,6 @@ def supersede(db: sqlite3.Connection, kind: str, id: str, field: str, old: Any, 
     )
 
 
-def value_on(db: sqlite3.Connection, kind: str, id: str, field: str, day: str, current: Any) -> Any:
-    """What a fact was on `day`: the superseded value covering that day, or the current one."""
-    row = db.execute(
-        "SELECT value FROM superseded WHERE kind = ? AND id = ? AND field = ? AND valid_to >= ? "
-        "ORDER BY valid_to LIMIT 1",
-        (kind, id, field, day),
-    ).fetchone()
-    return row[0] if row else current
-
-
 def summarise_from(db: sqlite3.Connection, month: str = "") -> None:
     """Rebuild every month from `month` on, in order, since each starts from the one before."""
     months = db.execute("SELECT DISTINCT substr(date, 1, 7) FROM day WHERE date >= ? ORDER BY 1", (month,))
@@ -149,20 +140,27 @@ def _materials(db: sqlite3.Connection, span: dict[str, Any], days: list[str]) ->
     at = {m[0]: i for i, m in enumerate(materials)}
     day_at = {day: i for i, day in enumerate(days)}
 
-    output: dict[str, np.ndarray] = {}
     made = db.execute(
         "SELECT f.sku, f.date, f.production FROM (SELECT DISTINCT sku FROM bom) b "
         "CROSS JOIN flow f ON f.sku = b.sku AND f.date BETWEEN :first AND :last",
         span,
-    )
+    ).fetchall()
+    product_at = {sku: i for i, sku in enumerate(dict.fromkeys(sku for sku, _, _ in made))}
+    output = np.zeros((len(product_at), len(days)))
     for sku, day, units in made:
-        output.setdefault(sku, np.zeros(len(days)))[day_at[day]] = units
+        output[product_at[sku], day_at[day]] = units
 
+    lines = [line for line in db.execute(REQUIREMENTS, span) if line[0] in product_at]
     used = np.zeros((len(materials), len(days)))
-    for sku, material, qty, first, last in db.execute(REQUIREMENTS, span):
-        if sku in output:
-            in_force = np.array([first <= day <= last for day in days])
-            used[at[material]] += qty * output[sku] * in_force
+    if lines:
+        sku_of = np.array([product_at[sku] for sku, *_ in lines])
+        material_of = np.array([at[material] for _, material, *_ in lines])
+        qty = np.array([line[2] for line in lines], dtype=float)
+        # Most lines are in force all month; only those that changed need a per-day mask.
+        firsts = np.array([line[3] for line in lines])
+        lasts = np.array([line[4] for line in lines])
+        in_force = (firsts[:, None] <= np.array(days)) & (np.array(days) <= lasts[:, None])
+        np.add.at(used, material_of, qty[:, None] * output[sku_of] * in_force)
 
     received = np.zeros((len(materials), len(days)))
     arrivals = db.execute(
@@ -171,7 +169,7 @@ def _materials(db: sqlite3.Connection, span: dict[str, Any], days: list[str]) ->
     )
     for material, day, qty in arrivals:
         # A delivery dated on a day with no recorded flows counts on the next recorded day.
-        received[at[material], min((i for d, i in day_at.items() if d >= day), default=len(days) - 1)] += qty
+        received[at[material], min(bisect_left(days, day), len(days) - 1)] += qty
 
     start = np.array([m[3] for m in materials], dtype=float)
     path = start[:, None] + np.cumsum(received - used, axis=1)
@@ -203,7 +201,7 @@ def totals_at(db: sqlite3.Connection, sku: str, day: str) -> tuple[float, float,
         "       COALESCE(p.delivered, 0) + f.delivered, COALESCE(p.ordered, 0) + f.ordered "
         "FROM (SELECT COALESCE(SUM(production), 0) AS made, COALESCE(SUM(factory_issue), 0) AS issued, "
         "             COALESCE(SUM(delivery), 0) AS delivered, COALESCE(SUM(sales_order), 0) AS ordered "
-        "      FROM flow WHERE sku = :sku AND date BETWEEN :month || '-00' AND :day) f "
+        "      FROM flow WHERE sku = :sku AND date BETWEEN :month || '-01' AND :day) f "
         "LEFT JOIN product_period p ON p.sku = :sku "
         "     AND p.period = (SELECT MAX(id) FROM period WHERE id < :month)",
         {"sku": sku, "day": day, "month": day[:7]},
@@ -215,6 +213,7 @@ def spells(db: sqlite3.Connection, where: str, args: tuple) -> list[dict[str, An
     """Shortages matching `where`, with spells that run across a month end joined into one."""
     joined: list[dict[str, Any]] = []
     days = [d for (d,) in db.execute("SELECT date FROM day ORDER BY date")]
+    position = {day: i for i, day in enumerate(days)}
     next_day = dict(zip(days, days[1:], strict=False))
     for material, first, last, supplier in db.execute(
         f"SELECT material, first, last, supplier FROM shortage WHERE {where} ORDER BY material, first", args
@@ -225,5 +224,66 @@ def spells(db: sqlite3.Connection, where: str, args: tuple) -> list[dict[str, An
         else:
             joined.append({"material": material, "first": first, "last": last, "supplier": supplier})
     for spell in joined:
-        spell["days"] = days.index(spell["last"]) - days.index(spell["first"]) + 1
+        spell["days"] = position[spell["last"]] - position[spell["first"]] + 1
     return sorted(joined, key=lambda s: (s["first"], s["material"]))
+
+
+# Stock and availability add the inferred opening balances to the running totals at each month end.
+REPORTS = {
+    "product": """
+        SELECT p.period AS month, p.production, p.sales_order AS demand, p.delivery AS delivered,
+               p.made - p.delivered - b.factory_low - b.storage_low AS stock_end_units,
+               p.made - p.ordered - b.factory_low - b.storage_low + b.backlog_low AS available_end_units,
+               p.lowest - b.factory_low - b.storage_low + b.backlog_low AS lowest_available_units,
+               p.unit_value
+        FROM product_period p JOIN balance b ON b.sku = p.sku
+        WHERE p.sku = :id ORDER BY p.period DESC LIMIT :months""",
+    "material": """
+        SELECT period AS month, supplier, received, used, on_hand AS on_hand_end_units, unit_cost,
+               on_hand * unit_cost AS stock_value, low_days
+        FROM material_period WHERE material = :id ORDER BY period DESC LIMIT :months""",
+    "supplier": """
+        SELECT period AS month, orders_received, orders_late,
+               CASE WHEN orders_late THEN days_late / orders_late END AS avg_days_late_when_late,
+               spend, open_value AS open_order_value
+        FROM supplier_period WHERE supplier = :id ORDER BY period DESC LIMIT :months""",
+    "company": """
+        SELECT p.id AS month, g.production, g.demand, g.finished_goods,
+               COALESCE(m.materials, 0) AS materials_on_hand, COALESCE(s.open_orders, 0) AS open_purchase_orders,
+               COALESCE(s.orders_received, 0) AS orders_received, COALESCE(s.orders_late, 0) AS orders_late,
+               COALESCE(m.low_days, 0) AS material_low_days
+        FROM period p
+        JOIN (SELECT q.period, SUM(q.production) AS production, SUM(q.sales_order) AS demand,
+                     SUM((q.made - q.delivered - b.factory_low - b.storage_low) * q.unit_value) AS finished_goods
+              FROM product_period q JOIN balance b ON b.sku = q.sku GROUP BY q.period) g ON g.period = p.id
+        LEFT JOIN (SELECT period, SUM(on_hand * unit_cost) AS materials, SUM(low_days) AS low_days
+                   FROM material_period GROUP BY period) m ON m.period = p.id
+        LEFT JOIN (SELECT period, SUM(open_value) AS open_orders, SUM(orders_received) AS orders_received,
+                          SUM(orders_late) AS orders_late
+                   FROM supplier_period GROUP BY period) s ON s.period = p.id
+        WHERE :id = '' ORDER BY p.id DESC LIMIT :months""",
+}
+
+# A recipe line is filed under "sku|material", so it belongs to both its product and its material.
+# A supplier's changes are the materials it used to supply.
+CHANGES_TO = {
+    "product": "(kind = 'product' AND id = :id) OR (kind = 'requirement' AND substr(id, 1, instr(id, '|') - 1) = :id)",
+    "material": "(kind = 'material' AND id = :id) OR (kind = 'requirement' AND substr(id, instr(id, '|') + 1) = :id)",
+    "supplier": "kind = 'material' AND field = 'supplier' AND value = :id",
+}
+
+ALLOCATION_BY_SUPPLIER = """
+SELECT s.supplier, COALESCE(m.value, 0) AS materials_on_hand, s.open_value AS open_purchase_orders,
+       s.spend AS received_this_month
+FROM supplier_period s
+LEFT JOIN (SELECT supplier, SUM(on_hand * unit_cost) AS value FROM material_period
+           WHERE period = ?1 GROUP BY supplier) m ON m.supplier = s.supplier
+WHERE s.period = ?1
+ORDER BY COALESCE(m.value, 0) + s.open_value DESC
+"""
+
+ALLOCATION_BY_GROUP = """
+SELECT k.grp AS 'group', SUM((p.made - p.delivered - b.factory_low - b.storage_low) * p.unit_value) AS finished_goods
+FROM product_period p JOIN balance b ON b.sku = p.sku JOIN sku k ON k.id = p.sku
+WHERE p.period = ?1 GROUP BY k.grp ORDER BY 2 DESC
+"""

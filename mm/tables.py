@@ -65,7 +65,7 @@ def read(directory: Path | str) -> Canonical:
         flows=(
             Flow(r["sku"], _day(r, "date"), *(_number(r, c, 0.0) for c in COLUMNS["flows"][2:]))
             for r in rows("flows")
-            if _known(r, "sku", known)
+            if _check_known(r, "sku", known)
         ),
         data_issues=mapping.get("data_issues", []),
         source=mapping.get("source", f"tables in {directory.name}"),
@@ -88,7 +88,7 @@ def read(directory: Path | str) -> Canonical:
             bom=[
                 Requirement(r["sku"], r["material"], _number(r, "qty", 1.0))
                 for r in rows("bom")
-                if _known(r, "sku", known) and _known(r, "material", stocked)
+                if _check_known(r, "sku", known) and _check_known(r, "material", stocked)
             ],
             orders=(
                 PurchaseOrder(
@@ -100,7 +100,7 @@ def read(directory: Path | str) -> Canonical:
                     _day(r, "received") if r["received"] else None,
                 )
                 for r in rows("purchase_orders")
-                if _known(r, "material", stocked)
+                if _check_known(r, "material", stocked)
             ),
             conversion_cost={p["sku"]: _number(p, "conversion_cost", 0.0) for p in products if p["conversion_cost"]},
         )
@@ -158,7 +158,8 @@ def _rows(directory: Path, table: str, spec: dict[str, Any]) -> Iterator[dict[st
             yield row
 
 
-def _known(row: dict[str, str], column: str, known: set[str]) -> bool:
+def _check_known(row: dict[str, str], column: str, known: set[str]) -> bool:
+    """True, or an error naming the file and line, so it can sit in a comprehension's filter."""
     if row[column] not in known:
         raise ValueError(f"{row['at']}: unknown {column} {row[column]!r}")
     return True

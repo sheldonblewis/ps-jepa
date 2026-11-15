@@ -7,7 +7,6 @@ Every figure is defined in `mm/handbook.py`. Reads come from the running balance
 import json
 import sqlite3
 from collections.abc import Iterable
-from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -15,6 +14,7 @@ from typing import Any
 import numpy as np
 
 from mm import history, store, upstream
+from mm.plan import Plan
 from mm.records import Flow, PurchaseOrder
 from mm.store import WINDOW_DAYS
 
@@ -47,6 +47,9 @@ LEFT JOIN (
 WHERE s.{column} = :value
 ORDER BY s.id
 """
+
+
+PRODUCTION_RATES = "SELECT sku, AVG(production) AS production FROM flow WHERE date >= ? GROUP BY sku"
 
 
 class Twin:
@@ -143,6 +146,13 @@ class Twin:
         }
         return self._report(row, as_of)
 
+    def positions(self) -> list[dict[str, Any]]:
+        """Every product's position, with its group, lowest days of cover first."""
+        return sorted(
+            (self._report(row) | {"group": row["grp"]} for row in self._all()),
+            key=lambda p: (p["days_of_cover"] is None, p["days_of_cover"] or 0),
+        )
+
     def _group(self, group: str) -> tuple[list[sqlite3.Row], float, float, list[dict[str, Any]]]:
         rows = self._positions("grp", group)
         if not rows:
@@ -171,7 +181,7 @@ class Twin:
             ],
         }
 
-    def _plan(self, sku_id: str, horizon_days: int, extra_qty: float, due_in_days: int | None) -> "Plan":
+    def _plan(self, sku_id: str, horizon_days: int, extra_qty: float, due_in_days: int | None) -> Plan:
         due = due_in_days or horizon_days
         if horizon_days < 1:
             raise ValueError("horizon_days must be at least 1")
@@ -276,12 +286,14 @@ class Twin:
 
     def search(self, text: str, limit: int = 20) -> dict[str, list[dict[str, Any]]]:
         """Products, groups, materials and suppliers whose id or attributes contain `text`."""
-        like = (f"%{text}%",)
+        escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like = (f"%{escaped}%",)
+        match = "LIKE ?1 ESCAPE '\\'"
         lookups = {
-            "products": ("SELECT id AS sku, grp AS 'group', subgroup FROM sku WHERE id LIKE ?1 OR subgroup LIKE ?1"),
-            "groups": "SELECT grp AS 'group', COUNT(*) AS products FROM sku WHERE grp LIKE ?1 GROUP BY grp",
-            "materials": "SELECT id AS material, supplier FROM material WHERE id LIKE ?1",
-            "suppliers": "SELECT id AS supplier, spend_area FROM supplier WHERE id LIKE ?1 OR spend_area LIKE ?1",
+            "products": f"SELECT id AS sku, grp AS 'group', subgroup FROM sku WHERE id {match} OR subgroup {match}",
+            "groups": f"SELECT grp AS 'group', COUNT(*) AS products FROM sku WHERE grp {match} GROUP BY grp",
+            "materials": f"SELECT id AS material, supplier FROM material WHERE id {match}",
+            "suppliers": f"SELECT id AS supplier, spend_area FROM supplier WHERE id {match} OR spend_area {match}",
         }
         found = {
             kind: [dict(r) for r in self.db.execute(f"{sql} ORDER BY 1 LIMIT {int(limit)}", like)]
@@ -289,13 +301,21 @@ class Twin:
         }
         return {kind: rows for kind, rows in found.items() if rows}
 
-    def _use(self, material_id: str) -> tuple[float, list[str]]:
-        """Planned daily use of a material, and the products that use it."""
-        needs = self.db.execute("SELECT sku, qty FROM bom WHERE material = ? ORDER BY sku", (material_id,)).fetchall()
-        return sum(qty * self._one(sku)["production"] for sku, qty in needs), [sku for sku, _ in needs]
+    def _uses(self, materials: list[str]) -> dict[str, tuple[float, list[str]]]:
+        """Planned daily use of each material at recent production rates, and the products that use it."""
+        found: dict[str, tuple[float, list[str]]] = {m: (0.0, []) for m in materials}
+        marks = ", ".join("?" * len(materials))
+        rows = self.db.execute(
+            f"SELECT b.material, b.sku, b.qty * r.production FROM bom b JOIN ({PRODUCTION_RATES}) r ON r.sku = b.sku "
+            f"WHERE b.material IN ({marks}) ORDER BY b.material, b.sku",
+            (self._window_start(), *materials),
+        )
+        for material, sku, use in rows:
+            total, products = found[material]
+            found[material] = (total + use, [*products, sku])
+        return found
 
-    def _material(self, row: sqlite3.Row) -> dict[str, Any]:
-        use, products = self._use(row["id"])
+    def _material(self, row: sqlite3.Row, use: float, products: list[str]) -> dict[str, Any]:
         today = date.fromisoformat(self.meta("as_of"))
         return {
             "material": row["id"],
@@ -322,14 +342,16 @@ class Twin:
         rows = upstream.stock(self.db, "WHERE m.id = ?", (material_id,))
         if not rows:
             raise KeyError(f"unknown material {material_id!r}")
-        return self._material(rows[0])
+        return self._material(rows[0], *self._uses([material_id])[material_id])
 
     def supplier(self, supplier_id: str) -> dict[str, Any]:
         """A supplier's delivery record and the materials it supplies, lowest cover first."""
         record = self.db.execute("SELECT * FROM supplier WHERE id = ?", (supplier_id,)).fetchone()
         if record is None:
             raise KeyError(f"unknown supplier {supplier_id!r}")
-        materials = [self._material(row) for row in upstream.stock(self.db, "WHERE m.supplier = ?", (supplier_id,))]
+        rows = upstream.stock(self.db, "WHERE m.supplier = ?", (supplier_id,))
+        uses = self._uses([row["id"] for row in rows])
+        materials = [self._material(row, *uses[row["id"]]) for row in rows]
         materials.sort(key=lambda m: (m["days_of_cover"] is None, m["days_of_cover"] or 0))
         received, late = record["orders_received"], record["orders_late"]
         today = self.meta("as_of")
@@ -348,9 +370,10 @@ class Twin:
             ],
         }
 
-    def _everything(self) -> list[dict[str, Any]]:
+    def _all(self) -> list[sqlite3.Row]:
+        """Unrounded positions for every SKU, one group at a time."""
         groups = [g for (g,) in self.db.execute("SELECT DISTINCT grp FROM sku ORDER BY grp")]
-        return [dict(row) for group in groups for row in self._positions("grp", group)]
+        return [row for group in groups for row in self._positions("grp", group)]
 
     def supplier_delay(self, supplier_id: str, delay_days: int, horizon_days: int = 60) -> dict[str, Any]:
         """What changes if everything this supplier delivers arrives `delay_days` later than planned.
@@ -370,7 +393,7 @@ class Twin:
                 (supplier_id,),
             )
         ]
-        positions = self._everything()
+        positions = [dict(row) for row in self._all()]
         today = date.fromisoformat(self.meta("as_of")).toordinal()
         before = upstream.outlook(self.db, positions, today, horizon_days)
         after = upstream.outlook(self.db, positions, today, horizon_days, supplier_id, delay_days)
@@ -408,7 +431,7 @@ class Twin:
         unit_value = dict(self.db.execute("SELECT sku, conversion FROM product_cost"))
         for sku, material, qty in self.db.execute("SELECT sku, material, qty FROM bom"):
             unit_value[sku] = unit_value.get(sku, 0.0) + qty * cost[material]
-        finished = sum((p["factory"] + p["storage"]) * unit_value.get(p["sku"], 0.0) for p in self._everything())
+        finished = sum((p["factory"] + p["storage"]) * unit_value.get(p["sku"], 0.0) for p in self._all())
         return {
             "as_of": self.meta("as_of"),
             "materials_on_hand": round(sum(m["on_hand"] * m["unit_cost"] for m in materials), 2),
@@ -424,16 +447,16 @@ class Twin:
         Each also lists the facts about it that have changed and, where materials are involved,
         the spells when one was effectively out (less than a day's use on hand).
         """
-        if kind not in HISTORY:
-            raise ValueError(f"kind must be one of {tuple(HISTORY)}")
-        rows = self.db.execute(HISTORY[kind], {"id": id, "months": months}).fetchall()
+        if kind not in history.REPORTS:
+            raise ValueError(f"kind must be one of {tuple(history.REPORTS)}")
+        rows = self.db.execute(history.REPORTS[kind], {"id": id, "months": months}).fetchall()
         if not rows:
             raise KeyError(f"no history for {kind} {id!r}")
         out: dict[str, Any] = {"kind": kind, "months": [_rounded(dict(r)) for r in reversed(rows)]}
         if kind != "company":
             out[kind] = id
-            out["changes"] = self._changes(CHANGES_TO[kind], {"id": id})
-        first = out["months"][0]["month"] + "-00"
+            out["changes"] = self._changes(history.CHANGES_TO[kind], {"id": id})
+        first = out["months"][0]["month"] + "-01"
         scope = {"material": "material = ?", "supplier": "supplier = ?"}.get(kind)
         if kind != "product":
             args = (first, id) if scope else (first,)
@@ -462,8 +485,8 @@ class Twin:
         month = month or self.db.execute("SELECT MAX(id) FROM period").fetchone()[0]
         if not self.db.execute("SELECT 1 FROM period WHERE id = ?", (month,)).fetchone():
             raise KeyError(f"no recorded month {month!r}")
-        suppliers = self.db.execute(ALLOCATION_BY_SUPPLIER, (month,)).fetchall()
-        groups = self.db.execute(ALLOCATION_BY_GROUP, (month,)).fetchall()
+        suppliers = self.db.execute(history.ALLOCATION_BY_SUPPLIER, (month,)).fetchall()
+        groups = self.db.execute(history.ALLOCATION_BY_GROUP, (month,)).fetchall()
         return {
             "month": month,
             "by_supplier": [_rounded(dict(r)) for r in suppliers],
@@ -541,96 +564,3 @@ class Twin:
 
 def _rounded(row: dict[str, Any]) -> dict[str, Any]:
     return {key: round(value, 2) if isinstance(value, float) else value for key, value in row.items()}
-
-
-# Stock and availability add the inferred opening balances to the running totals at each month end.
-HISTORY = {
-    "product": """
-        SELECT p.period AS month, p.production, p.sales_order AS demand, p.delivery AS delivered,
-               p.made - p.delivered - b.factory_low - b.storage_low AS stock_end_units,
-               p.made - p.ordered - b.factory_low - b.storage_low + b.backlog_low AS available_end_units,
-               p.lowest - b.factory_low - b.storage_low + b.backlog_low AS lowest_available_units,
-               p.unit_value
-        FROM product_period p JOIN balance b ON b.sku = p.sku
-        WHERE p.sku = :id ORDER BY p.period DESC LIMIT :months""",
-    "material": """
-        SELECT period AS month, supplier, received, used, on_hand AS on_hand_end_units, unit_cost,
-               on_hand * unit_cost AS stock_value, low_days
-        FROM material_period WHERE material = :id ORDER BY period DESC LIMIT :months""",
-    "supplier": """
-        SELECT period AS month, orders_received, orders_late,
-               CASE WHEN orders_late THEN days_late / orders_late END AS avg_days_late_when_late,
-               spend, open_value AS open_order_value
-        FROM supplier_period WHERE supplier = :id ORDER BY period DESC LIMIT :months""",
-    "company": """
-        SELECT p.id AS month, g.production, g.demand, g.finished_goods,
-               COALESCE(m.materials, 0) AS materials_on_hand, COALESCE(s.open_orders, 0) AS open_purchase_orders,
-               COALESCE(s.orders_received, 0) AS orders_received, COALESCE(s.orders_late, 0) AS orders_late,
-               COALESCE(m.low_days, 0) AS material_low_days
-        FROM period p
-        JOIN (SELECT q.period, SUM(q.production) AS production, SUM(q.sales_order) AS demand,
-                     SUM((q.made - q.delivered - b.factory_low - b.storage_low) * q.unit_value) AS finished_goods
-              FROM product_period q JOIN balance b ON b.sku = q.sku GROUP BY q.period) g ON g.period = p.id
-        LEFT JOIN (SELECT period, SUM(on_hand * unit_cost) AS materials, SUM(low_days) AS low_days
-                   FROM material_period GROUP BY period) m ON m.period = p.id
-        LEFT JOIN (SELECT period, SUM(open_value) AS open_orders, SUM(orders_received) AS orders_received,
-                          SUM(orders_late) AS orders_late
-                   FROM supplier_period GROUP BY period) s ON s.period = p.id
-        WHERE :id = '' ORDER BY p.id DESC LIMIT :months""",
-}
-
-# A recipe line is filed under "sku|material", so it belongs to both its product and its material.
-# A supplier's changes are the materials it used to supply.
-CHANGES_TO = {
-    "product": "(kind = 'product' AND id = :id) OR (kind = 'requirement' AND substr(id, 1, instr(id, '|') - 1) = :id)",
-    "material": "(kind = 'material' AND id = :id) OR (kind = 'requirement' AND substr(id, instr(id, '|') + 1) = :id)",
-    "supplier": "kind = 'material' AND field = 'supplier' AND value = :id",
-}
-
-ALLOCATION_BY_SUPPLIER = """
-SELECT s.supplier, COALESCE(m.value, 0) AS materials_on_hand, s.open_value AS open_purchase_orders,
-       s.spend AS received_this_month
-FROM supplier_period s
-LEFT JOIN (SELECT supplier, SUM(on_hand * unit_cost) AS value FROM material_period
-           WHERE period = ?1 GROUP BY supplier) m ON m.supplier = s.supplier
-WHERE s.period = ?1
-ORDER BY COALESCE(m.value, 0) + s.open_value DESC
-"""
-
-ALLOCATION_BY_GROUP = """
-SELECT k.grp AS 'group', SUM((p.made - p.delivered - b.factory_low - b.storage_low) * p.unit_value) AS finished_goods
-FROM product_period p JOIN balance b ON b.sku = p.sku JOIN sku k ON k.id = p.sku
-WHERE p.period = ?1 GROUP BY k.grp ORDER BY 2 DESC
-"""
-
-
-@dataclass(frozen=True)
-class Plan:
-    """One SKU's projection, with everything fixed except daily production and demand.
-
-    `run` and `limit` take either scalars (the average rates) or arrays of shape
-    (paths, horizon), so the deterministic projection and the simulation share one definition.
-    """
-
-    start: float
-    production: float
-    demand: float
-    fraction: np.ndarray
-    extra_made: np.ndarray
-    spare_by_due: float
-    extra_qty: float
-    due: int
-
-    def _baseline(self, production: float | np.ndarray, demand: float | np.ndarray) -> np.ndarray:
-        return self.start + np.cumsum(production * self.fraction - demand, axis=-1)
-
-    def run(self, production: float | np.ndarray, demand: float | np.ndarray) -> np.ndarray:
-        """Available units at the end of each day, with the extra order shipped on its due day."""
-        shipped = np.where(np.arange(1, len(self.fraction) + 1) >= self.due, self.extra_qty, 0.0)
-        return self._baseline(production, demand) + np.cumsum(self.extra_made) - shipped
-
-    def limit(self, production: float | np.ndarray, demand: float | np.ndarray) -> np.ndarray:
-        """The largest extra order that stays out of shortage; zero if there is one already."""
-        baseline = self._baseline(production, demand)
-        headroom = baseline[..., self.due - 1 :].min(axis=-1) + self.spare_by_due
-        return np.where(baseline.min(axis=-1) >= 0, np.maximum(headroom, 0.0), 0.0)

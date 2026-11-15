@@ -179,3 +179,22 @@ def test_supply_tools_answer_through_the_tool_interface(paints):
         _, failed = run_tool(arm, name, args)
         assert not failed, name
     assert run_tool(arm, "get_material", {"material": "nope"})[1]
+
+
+def test_search_treats_wildcards_literally(paints):
+    _, model = paints
+    assert model.search("Retail_0007") == {"products": [{"sku": "Retail_0007", "group": "paint", "subgroup": "paint"}]}
+    assert model.search("%") == {}
+    assert model.search("Retail%0007") == {}
+
+
+def test_supplier_material_use_matches_one_at_a_time(paints):
+    """`supplier` computes every material's use in one query; it must agree with asking for each."""
+    _, model = paints
+    (supplier,) = model.db.execute("SELECT supplier FROM material GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1").fetchone()
+    for listed in model.supplier(supplier)["materials"]:
+        alone = model.material(listed["material"])
+        assert (listed["planned_daily_use_units"], listed["used_by"]) == (
+            alone["planned_daily_use_units"],
+            alone["used_by"],
+        )
