@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ from mm.twin import Twin
 Args = dict[str, Any]
 MAX_ROWS = 300
 MAX_RESULT_CHARS = 60_000
+QUERY_SECONDS = 10
 
 
 def _tool(name: str, description: str, props: dict[str, Args]) -> Args:
@@ -232,8 +234,18 @@ class Workbench(TwinTools):
 
 
 def _query(db: sqlite3.Connection, query: str) -> Args:
-    cursor = db.execute(query)
-    rows = cursor.fetchmany(MAX_ROWS + 1)
+    """Run one read-only query, stopped after `QUERY_SECONDS` so a runaway join cannot stall the server."""
+    deadline = time.monotonic() + QUERY_SECONDS
+    db.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
+    try:
+        cursor = db.execute(query)
+        rows = cursor.fetchmany(MAX_ROWS + 1)
+    except sqlite3.OperationalError as e:
+        if str(e) == "interrupted":
+            raise TimeoutError(f"query stopped after {QUERY_SECONDS} s; narrow it or add a LIMIT") from None
+        raise
+    finally:
+        db.set_progress_handler(None, 0)
     out = {"columns": [d[0] for d in cursor.description or []], "rows": rows[:MAX_ROWS]}
     if len(rows) > MAX_ROWS:
         out["truncated"] = True

@@ -70,3 +70,14 @@ def test_mcp_client_can_list_and_call_tools(built):
     assert {"get_overview", "search", "supplier_delay"} <= set(names)
     assert not capital.is_error and json.loads(capital.content[0].text)["materials_on_hand"] > 0
     assert missing.is_error and "unknown SKU" in missing.content[0].text
+
+
+def test_a_runaway_query_is_stopped(built, monkeypatch):
+    from mm import tools
+
+    monkeypatch.setattr(tools, "QUERY_SECONDS", 0.2)
+    bench = Workbench(built / "twin.db", "tester")
+    endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT COUNT(*) FROM n"
+    text, failed = run_tool(bench, "run_sql", {"query": endless})
+    assert failed and "stopped after" in text
+    assert not run_tool(bench, "run_sql", {"query": "SELECT 1"})[1]

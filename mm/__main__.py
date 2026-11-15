@@ -12,6 +12,7 @@ The layout of `exports/` is described in `mm/tables.py`.
 
 import argparse
 import json
+import logging
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -32,6 +33,7 @@ def main(argv: list[str] | None = None) -> None:
     for name in ("show", "serve", "ui"):
         commands.add_parser(name).add_argument("twin", type=Path)
     args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
     if args.command == "build":
         if args.twin.exists():

@@ -15,7 +15,9 @@ days to re-read.
 """
 
 import json
+import logging
 import sqlite3
+import time
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
@@ -23,6 +25,8 @@ from typing import Any
 from mm import history, store, upstream
 from mm.database import transaction
 from mm.records import Canonical, Flow, Upstream
+
+log = logging.getLogger(__name__)
 
 ACTOR = "sync"
 EVENT = "update"
@@ -34,8 +38,11 @@ def update(db: sqlite3.Connection, canonical: Canonical) -> dict[str, Any]:
 
     The whole update is one transaction: if any part of it fails, the twin is left as it was.
     """
+    started = time.perf_counter()
     with transaction(db):
-        return _update(db, canonical)
+        summary = _update(db, canonical)
+    log.info("update through %s in %.1f s: %s", summary["through"], time.perf_counter() - started, summary)
+    return summary
 
 
 def _update(db: sqlite3.Connection, canonical: Canonical) -> dict[str, Any]:
@@ -69,6 +76,7 @@ def _update(db: sqlite3.Connection, canonical: Canonical) -> dict[str, Any]:
 
 def restate(db: sqlite3.Connection, canonical: Canonical) -> dict[str, Any]:
     """Replace the recorded days that `canonical` covers with its figures, and log what changed."""
+    started = time.perf_counter()
     with transaction(db):
         summary = store.restate(db, canonical.flows)
         if summary["rows"]:
@@ -77,6 +85,7 @@ def restate(db: sqlite3.Connection, canonical: Canonical) -> dict[str, Any]:
                 "VALUES (?, ?, 'restate', ?, '', (SELECT value FROM meta WHERE key = 'as_of'))",
                 (datetime.now(UTC).isoformat(timespec="seconds"), ACTOR, json.dumps(summary)),
             )
+    log.info("restated in %.1f s: %s", time.perf_counter() - started, summary)
     return summary
 
 

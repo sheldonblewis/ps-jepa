@@ -1,7 +1,7 @@
 [project]
 name = "manufacturer-model"
 version = "0.1.0"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = ["anthropic", "matplotlib", "numpy"]
 
 [project.optional-dependencies]
@@ -24,7 +24,7 @@ pythonpath = ["."]
 
 [tool.ruff]
 line-length = 120
-target-version = "py311"
+target-version = "py312"
 extend-exclude = ["data"]
 
 [tool.ruff.lint]
