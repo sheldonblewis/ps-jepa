@@ -1,6 +1,38 @@
 # manufacturer-model
 
-A queryable model of one manufacturer for LLM agents. It is built from the company's exports (production, orders, deliveries, suppliers, materials, purchase orders), kept up to date as new data arrives, and served to an agent as MCP tools. Things that change, like a material's supplier or cost, keep their old values with dates, so a question about a past day gets that day's answer.
+PS-JEPA, a shared and persistent world state for LLM agents inside a manufacturer, and the exact record it sits beside. The design is written up in [A shared, persistent world state for LLM agents](https://www.sheldon-lewis.com/research/persistent-world-state).
+
+## PS-JEPA
+
+Every entity (a supplier, a material, a machine, an order) has one row in the state, holding a status set by rule and a learned latent. Streams write events into it and any number of language models read it.
+
+```python
+from psjepa.model import PSJEPA
+from psjepa.schema import MANUFACTURER
+from psjepa.sim import supplier_queue
+from psjepa.train import fit
+
+graph, events, backlog = supplier_queue()
+model = PSJEPA(MANUFACTURER)
+losses = list(fit(model, graph, events))
+
+state = model.begin(graph)
+for event in events:
+    model.apply(state, event)  # rewrites the entities named and those downstream
+model.predict(state, "SUP-01")  # latents 1, 7, 21 and 60 days ahead, one per draw of z
+```
+
+- `psjepa/schema.py` has the entity types, their statuses and the rules that move them. `psjepa/graph.py` holds the links an update travels along.
+- `psjepa/state.py` is the state table. Rows are replaced, never edited, so a reader's snapshot stays fixed while writes continue. It also counts status transitions, overall and per supplier, which is the baseline the latent has to beat.
+- `psjepa/model.py` has the event update, the predictor `g(s, q, k, z)`, the loss against a moving-average target encoder, and linear readouts.
+- `psjepa/tokens.py` embeds an entity's token as `W · s_e(t)` and adds LoRA adapters to a frozen language model.
+- `psjepa/sim.py` simulates suppliers working through order queues that no record shows. `psjepa/record.py` replays the purchase orders of a twin built by `mm`.
+
+The code is tested (`pip install -e '.[dev,model]'`, then `pytest`). It has not been trained at scale and there are no results yet.
+
+## The exact record
+
+`mm` is a queryable model of one manufacturer for LLM agents. It is built from the company's exports (production, orders, deliveries, suppliers, materials, purchase orders), kept up to date as new data arrives, and served to an agent as MCP tools. Things that change, like a material's supplier or cost, keep their old values with dates, so a question about a past day gets that day's answer.
 
 ```
 pip install -e '.[dev,serve]'
