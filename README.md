@@ -44,18 +44,6 @@ mm serve   twin.db                              # MCP over stdio
 
 The export layout is described in `mm/tables.py`. `python -m mm.paint exports/paint` writes an example company to try it on.
 
-## Does it help?
-
-`eval/` asks Claude 38 questions about SupplyGraph (Wasi et al. 2024), seven months of daily data for 41 products at an FMCG manufacturer. Every arm gets the same written definitions; only the access differs. Opus 5.5, one run per question:
-
-| access | correct | $ / question | s / question |
-|---|---|---|---|
-| the model's tools | 32/32 covered, 0/6 not covered | 0.032 | 9 |
-| read-only SQL on the raw tables | 38/38 | 0.111 | 31 |
-| both | 14/14 | 0.053 | 17 |
-
-Accuracy is the same where the tools apply, at about a third of the cost and time. On the six questions the tools don't cover, it said so rather than guessing. Two caveats: the SQL arm was given exact metric definitions, which is the easy case for it, and the run predates most of the tools (it uses 8 of the current 20). Transcripts and token counts are in `results/2026-11-06-opus-medium`; `python -m eval.run --dry-run` runs offline.
-
 ## Scale
 
 Reads come from running totals kept per product, so they don't touch history. Synthetic data, M4 laptop:
