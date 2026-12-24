@@ -1,4 +1,4 @@
-# manufacturer-model
+# ps-jepa
 
 PS-JEPA, a shared and persistent world state for LLM agents inside a manufacturer, and the exact record it sits beside. The design is written up in [A shared, persistent world state for LLM agents](https://www.sheldon-lewis.com/research/persistent-world-state).
 
