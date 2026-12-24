@@ -7,13 +7,14 @@ dependencies = ["anthropic", "matplotlib", "numpy"]
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
 derive = ["xlrd"]
+model = ["torch"]
 serve = ["mcp>=2"]
 
 [project.scripts]
 mm = "mm.__main__:main"
 
 [tool.setuptools]
-packages = ["mm", "eval"]
+packages = ["mm", "eval", "psjepa"]
 
 [tool.setuptools.package-data]
 mm = ["ui/*.html"]
