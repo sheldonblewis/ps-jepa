@@ -2,22 +2,13 @@
 name = "ps-jepa"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["numpy"]
+dependencies = ["torch"]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
-derive = ["xlrd"]
-model = ["torch"]
-serve = ["mcp>=2"]
-
-[project.scripts]
-mm = "mm.__main__:main"
 
 [tool.setuptools]
-packages = ["mm", "psjepa"]
-
-[tool.setuptools.package-data]
-mm = ["ui/*.html"]
+packages = ["psjepa"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -26,7 +17,6 @@ pythonpath = ["."]
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-extend-exclude = ["data"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM"]

@@ -1,14 +1,13 @@
 import pytest
+import torch
 
-torch = pytest.importorskip("torch")
-
-from psjepa.events import Event  # noqa: E402
-from psjepa.graph import Graph  # noqa: E402
-from psjepa.model import PSJEPA, Readouts  # noqa: E402
-from psjepa.schema import MANUFACTURER  # noqa: E402
-from psjepa.sim import supplier_queue  # noqa: E402
-from psjepa.tokens import EntityTokens, LoRA, adapt  # noqa: E402
-from psjepa.train import fit  # noqa: E402
+from psjepa.events import Event
+from psjepa.graph import Graph
+from psjepa.model import PSJEPA, Readouts
+from psjepa.schema import MANUFACTURER
+from psjepa.sim import supplier_queue
+from psjepa.tokens import EntityTokens, LoRA, adapt
+from psjepa.train import fit
 
 
 @pytest.fixture
