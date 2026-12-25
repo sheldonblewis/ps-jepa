@@ -80,17 +80,6 @@ class Predictor(nn.Module):
         return self.net(torch.cat([latent, self.statuses(status), self.ahead(horizon), z], -1))
 
 
-class Readouts(nn.Module):
-    """A linear map from a latent to each named quantity, fitted with the latent held fixed."""
-
-    def __init__(self, names: Iterable[str], width: int = 64):
-        super().__init__()
-        self.heads = nn.ModuleDict({name: nn.Linear(width, 1) for name in names})
-
-    def forward(self, latent: Tensor) -> dict[str, Tensor]:
-        return {name: head(latent.detach()).squeeze(-1) for name, head in self.heads.items()}
-
-
 class PSJEPA(nn.Module):
     def __init__(
         self,
@@ -102,6 +91,7 @@ class PSJEPA(nn.Module):
         hops: int = 3,
     ):
         super().__init__()
+        self.config = {"kinds": tuple(kinds), "width": width, "noise": noise, "horizons": tuple(horizons), "hops": hops}
         self.horizons = tuple(horizons)
         self.encoder = Encoder(schema, kinds, width, hops=hops)
         self.target = copy.deepcopy(self.encoder).requires_grad_(False)
@@ -123,18 +113,37 @@ class PSJEPA(nn.Module):
         horizon = torch.arange(shape[0], device=latent.device)[:, None].expand(shape)
         return self.predictor(latent, status, horizon)
 
-    def loss(self, online: WorldState, target: WorldState, events: Sequence[Event], draws: int = 4) -> Tensor:
-        """Predict the target encoder's latent k days on, scored on the closest of `draws` predictions."""
+    def loss(
+        self,
+        online: WorldState,
+        target: WorldState,
+        events: Sequence[Event],
+        ahead: Sequence[Event] = (),
+        draws: int = 4,
+    ) -> Tensor:
+        """Predict the target encoder's latent k days on, scored on the closest of `draws` predictions.
+
+        Both states advance through `events`. `ahead` is what happens next: a copy of the target state
+        runs on through it, so a prediction made late in `events` still has something to be scored on.
+        """
         seen, times, later = [], {}, {}
+
+        def note(state: WorldState, event: Event) -> None:
+            for row in self.target.apply(state, event):
+                times.setdefault(row, []).append(event.time)
+                later.setdefault(row, []).append(state.read(row))
+
         for event in events:
             for row in self.encoder.apply(online, event):
-                seen.append((row, event.time, online.latent[row], online.status[row]))
+                seen.append((row, event.time, online.read(row), online.status[row]))
             with torch.no_grad():
-                for row in self.target.apply(target, event):
-                    times.setdefault(row, []).append(event.time)
-                    later.setdefault(row, []).append(target.latent[row])
+                note(target, event)
+        with torch.no_grad():
+            beyond = target.snapshot()
+            for event in ahead:
+                note(beyond, event)
 
-        end, latents, statuses, horizons, goals = events[-1].time, [], [], [], []
+        end, latents, statuses, horizons, goals = (ahead or events)[-1].time, [], [], [], []
         for row, time, latent, status in seen:
             for n, days in enumerate(self.horizons):
                 if time + days > end:
