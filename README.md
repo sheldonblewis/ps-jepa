@@ -1,8 +1,6 @@
-# ps-jepa
+# PS-JEPA
 
-PS-JEPA, a shared and persistent world state for LLM agents inside a manufacturer, and the exact record it sits beside. The design is written up in [A shared, persistent world state for LLM agents](https://www.sheldon-lewis.com/research/persistent-world-state).
-
-## PS-JEPA
+https://www.sheldon-lewis.com/research/persistent-world-state
 
 Every entity (a supplier, a material, a machine, an order) has one row in the state, holding a status set by rule and a learned latent. Streams write events into it and any number of language models read it.
 
