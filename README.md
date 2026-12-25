@@ -7,30 +7,19 @@ Every entity (a supplier, a material, a machine, an order) has one row in the st
 ```
 pip install -e '.[dev]'
 pytest
+python -m psjepa.train --out runs/psjepa.pt
+python -m psjepa.evaluate runs/psjepa.pt
 ```
 
-```python
-from psjepa.model import PSJEPA
-from psjepa.schema import MANUFACTURER
-from psjepa.sim import supplier_queue
-from psjepa.train import fit
-
-graph, events, backlog = supplier_queue()
-model = PSJEPA(MANUFACTURER)
-losses = list(fit(model, graph, events))
-
-state = model.begin(graph)
-for event in events:
-    model.apply(state, event)
-model.predict(state, "SUP-01")
-```
+`train` fits the model to a simulated supply side and prints the loss on the last fifth of the history, which it never trains on. `evaluate` fits linear readouts on the trained latents and scores them after the split against baselines: a supplier's hidden backlog now and 1, 7, 21 and 60 days ahead, and whether a new order will arrive late.
 
 | file | contents |
 |---|---|
 | `schema.py` | entity types, statuses, transition rules |
 | `graph.py` | entities and the links between them |
 | `state.py` | the state table, snapshots, transition counts |
-| `model.py` | event encoder, predictor, loss, readouts |
+| `model.py` | event encoder, predictor, loss |
 | `tokens.py` | entity tokens and LoRA adapters |
-| `train.py` | training loop |
-| `sim.py` | simulated supplier queue |
+| `train.py` | training loop, held-out loss, checkpoints |
+| `evaluate.py` | readouts and baselines |
+| `sim.py` | simulated suppliers with hidden backlogs |
