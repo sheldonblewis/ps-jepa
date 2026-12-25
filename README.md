@@ -11,7 +11,7 @@ python -m psjepa.train --out runs/psjepa.pt
 python -m psjepa.evaluate runs/psjepa.pt
 ```
 
-`train` fits the model to a simulated supply side and prints the loss on the last fifth of the history, which it never trains on. `evaluate` fits linear readouts on the trained latents and scores them after the split against baselines: a supplier's hidden backlog now and 1, 7, 21 and 60 days ahead, and whether a new order will arrive late.
+`train` fits the model to a simulated supply side and prints the loss on the last fifth of the history. `evaluate` fits linear readouts on the trained latents and scores them after the split against baselines: a supplier's hidden backlog now across various timeframes ahead, and whether a new order will arrive late.
 
 | file | contents |
 |---|---|
