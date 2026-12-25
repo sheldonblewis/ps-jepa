@@ -2,7 +2,7 @@
 name = "ps-jepa"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["anthropic", "matplotlib", "numpy"]
+dependencies = ["numpy"]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
@@ -14,7 +14,7 @@ serve = ["mcp>=2"]
 mm = "mm.__main__:main"
 
 [tool.setuptools]
-packages = ["mm", "eval", "psjepa"]
+packages = ["mm", "psjepa"]
 
 [tool.setuptools.package-data]
 mm = ["ui/*.html"]
