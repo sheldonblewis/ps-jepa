@@ -1,13 +1,14 @@
 import pytest
 import torch
 
+from psjepa.evaluate import evaluate
 from psjepa.events import Event
 from psjepa.graph import Graph
-from psjepa.model import PSJEPA, Readouts
+from psjepa.model import PSJEPA
 from psjepa.schema import MANUFACTURER
 from psjepa.sim import supplier_queue
 from psjepa.tokens import EntityTokens, LoRA, adapt
-from psjepa.train import fit
+from psjepa.train import fit, held_out_loss, load, save, split
 
 
 @pytest.fixture
@@ -101,13 +102,51 @@ def test_the_loss_trains_the_encoder_and_predictor_and_the_target_follows():
     assert any(not torch.equal(a, b) for a, b in zip(start, model.target.parameters(), strict=True))
 
 
-def test_the_simulation_repeats_and_its_backlog_is_a_count():
+def test_targets_past_the_window_train_the_long_horizons():
+    graph, events, _ = supplier_queue(days=120)
+    model, cut = PSJEPA(MANUFACTURER), split(events, held_out=0.75)
+    assert events[cut - 1].time < 60
+    for ahead in ([], events[cut:]):
+        model.zero_grad()
+        model.loss(model.begin(graph), model.target.begin(graph), events[:cut], ahead).backward()
+        trained = model.predictor.ahead.weight.grad.abs().sum(1) > 0
+        assert trained.tolist() == [True, True, True, bool(ahead)]
+
+
+def test_the_simulation_repeats_and_hides_most_of_the_backlog():
     graph, events, truth = supplier_queue(days=120, seed=3)
     again = supplier_queue(days=120, seed=3)
     assert events == again[1] and truth == again[2]
     assert [e.time for e in events] == sorted(e.time for e in events)
-    assert all(e.entities[0] in graph.index for e in events)
-    assert min(backlog for _, _, backlog in truth) >= 0 and max(backlog for _, _, backlog in truth) > 1
+    assert all(id in graph.index for e in events for id in e.entities)
+    placed = sum(e.kind == "place" for e in events)
+    assert sum(len(jobs) for jobs in truth.arrived.values()) > 2 * placed
+    assert all(truth.backlog("SUP-00", day) >= 0 for day in range(120))
+    assert any(truth.late.values()) and not all(truth.late.values())
+
+
+def test_a_saved_model_loads_as_the_same_model(tmp_path):
+    graph, events, _ = supplier_queue(days=30)
+    model = PSJEPA(MANUFACTURER, width=16, horizons=(1.0, 7.0))
+    save(model, tmp_path / "runs" / "model.pt", days=30, seed=0)
+    loaded, about = load(tmp_path / "runs" / "model.pt")
+    assert about == {"days": 30, "seed": 0} and loaded.horizons == (1.0, 7.0)
+    states = [m.begin(graph) for m in (model, loaded)]
+    for event in events[:20]:
+        model.apply(states[0], event)
+        loaded.apply(states[1], event)
+    assert all(torch.equal(states[0].latent[row], states[1].latent[row]) for row in states[0].latent)
+
+
+def test_evaluation_scores_every_task_against_its_baselines():
+    graph, events, truth = supplier_queue(days=150)
+    model, cut = PSJEPA(MANUFACTURER, width=16), split(events)
+    assert 0 < cut < len(events) and events[cut].time > 0.8 * events[-1].time
+    assert held_out_loss(model, graph, events, cut) > 0
+    report = evaluate(model, graph, events, truth, cut, draws=2)
+    assert list(report) == ["backlog now", "order late (Brier)", *(f"backlog in {k} days" for k in (1, 7, 21, 60))]
+    assert set(report["backlog now"]) == {"latent", "open orders", "mean"}
+    assert all(score >= 0 and score == score for scores in report.values() for score in scores.values())
 
 
 def test_an_entity_token_embeds_as_the_projected_latent(plant):
@@ -144,11 +183,3 @@ def test_adapt_freezes_the_model_and_starts_as_no_change():
         "q_proj.down.weight",
         "q_proj.up.weight",
     }
-
-
-def test_readouts_leave_the_latent_alone():
-    latent = torch.randn(5, 64, requires_grad=True)
-    out = Readouts(["backlog", "late"])(latent)
-    assert out["backlog"].shape == (5,)
-    sum(out.values()).sum().backward()
-    assert latent.grad is None
